@@ -1,1 +1,628 @@
-# Keepsake
+# Keepsake — a private memory keeper for two
+
+Keepsake is a Discord bot for a private server with just two people.
+One of you cannot save photos to your phone, so photos live in
+Discord instead. Keepsake keeps them organised, searchable, and
+backed up — without any setup beyond one command.
+
+Name the application **Keepsake** in the Developer Portal.
+Everywhere in the code, logs and replies it is Keepsake.
+
+## What it does — twenty-two things
+
+**1. Memory Vault**
+Every photo posted in #memories is saved automatically — who posted
+it, when, what the caption said, and a link back to the message.
+Photos are grouped by month (`2026-12`).
+
+- `/vault list [month]` — see one month, e.g. `/vault list 2026-12`
+- `/vault search <word>` — search captions, names and dates
+- Prefix: `!vault`, `!vault 2026-12`, `!vault search beach`
+
+**2. Photo Journal**
+Add a note to any photo.
+
+- `/journal add <note> [message link]` — no link means the most recent saved photo
+- `/journal view <message link>` — see the notes on a photo
+- Prefix: reply to a photo with `!journal your note`, or `!journal view <link>`
+
+To copy a message link on a phone: hold the photo message,
+tap Share, then Copy Message Link.
+
+**3. Safe Keeper**
+Find, count, and download what is saved.
+
+- `/find <word or date>` — e.g. `/find beach`, `/find 2026-12`, `/find 2026-12-02`
+- `/backup` — how many photos, notes and letters are saved
+- `/export [month]` — downloads that month as a .txt list and a .json file
+- Prefix: `!find`, `!backup`, `!export`
+
+**4. Private Letters**
+A sealed letter only the two of you can open.
+
+- `/letter write <text> [photo link]` — posts a sealed letter with an Open button
+- `/letters` — list sealed and opened letters
+- Prefix: `!letter <text>`, `!letters`
+
+Opening a letter shows it in a message only you can see, and marks
+it as opened. Anyone else who taps Open gets "This letter is not
+for you."
+
+**5. Date Night**
+You both enter ideas, the bot picks one at random — but only once
+you both entered at least one. If only one of you entered, pick
+says it is waiting for the other person. After a pick, the round
+clears so you can start a new one. Past picks are saved.
+
+- `/datenight add <idea>` — enter one idea (add as many as you like)
+- `/datenight list` — see both people's ideas
+- `/datenight pick` — pick one at random from both people's ideas
+- Prefix: `!datenight add <idea>`, `!datenight list`, `!datenight pick`
+
+**6. Movie Night**
+Same as date night, for movies — plus a rating after you watch it.
+
+- `/movienight add <title>` — enter one movie
+- `/movienight list` — see both people's movies
+- `/movienight pick` — pick one at random, only once you both entered
+- `/movienight rate <1-5> [note]` — rate the movie that was picked
+- Prefix: `!movienight add <title>`, `!movienight list`, `!movienight pick`, `!movienight rate <1-5> [note]`
+
+**7. Love Notes**
+One short line each — text or voice. Text notes are one line,
+under 280 characters. Voice notes are saved, not transcribed:
+post a voice message in #love-notes and the bot saves the audio
+link, or reply to a voice message with `!lovenote` (add words
+after it to use them as a caption).
+
+- `/lovenote add <text>` — save a one-line love note
+- `/lovenote list` — see recent love notes, text or voice, with a link to play the voice ones
+- Prefix: `!lovenote <text>`, `!lovenote list`, reply to a voice message with `!lovenote`
+
+**8. Cook Together**
+Same both-entered pick as date night and movie night, for dishes.
+You both enter a dish, the bot picks one at random, you both cook
+it at the same time, then attach your photo to the dish.
+
+- `/cook add <dish>` — enter one dish (add as many as you like)
+- `/cook list` — see both people's dishes
+- `/cook pick` — pick one at random, only once you both entered
+- `/cook done [message link]` — attach your cooked-it photo (link, or reply to the photo)
+- Prefix: `!cook add <dish>`, `!cook list`, `!cook pick`, `!cook done [link]`
+
+**9. Reading Hour**
+A timer, then a favourite line each. Start it, read, and when the
+time is up the bot pings you both in the channel. Then you each
+share one line — with `/reading line <text>`, or just by typing it
+in the channel after the ping. Both lines are saved together as
+one entry. The timer is an in-memory wait: if the bot restarts
+while one is running, an expired timer is cleared, a still-running
+one resumes.
+
+- `/reading start [minutes] [book]` — start the timer (30 minutes by default, 1–180)
+- `/reading line <text>` — share your favourite line when the timer rings
+- `/reading list` — see past reading hours
+- `/reading cancel` — stop a running timer
+- Prefix: `!reading start [minutes] [book]`, `!reading line <text>`, `!reading list`, `!reading cancel`
+
+**10. Future Home**
+Its own board, separate from the Memory Vault. Post a photo in
+#future-home and it is saved there — a picture of a kitchen, a
+house, a room you like. It never mixes with the Vault.
+
+- `/home list` — see the board
+- `/home search <word>` — search it
+- Prefix: `!home`, `!home search <word>`
+
+**11. Cozy with Pets**
+Pet photos, kept on their own. Three ways to save one: post a
+photo in #pets, react 🐾 to a photo in #memories, or use the
+command with a photo link and your pet's name.
+
+- `/pets add [message link] [pet name]` — save a photo as a pet memory
+- `/pets list` — see your pet photos
+- Prefix: `!pets add [link] [name]`, `!pets list`
+
+**12. Sunset for Two**
+One sunset photo each, per day, side by side. Add yours, and the
+day shows "waiting for the other person" until she adds hers —
+a half pair is never shown as complete.
+
+- `/sunset add [message link] [place]` — save your sunset photo for today
+- `/sunset today` — see today's pair
+- `/sunset list` — see past sunset days
+- Prefix: `!sunset add [link] [place]`, `!sunset today`, `!sunset list`
+
+**13. Favourite Verse**
+Share a verse and one line about it. The bot waits until both of
+you shared, then saves the pair together.
+
+- `/verse add <reference> <line>` — e.g. `/verse add 2:152 Remember Me, and I will remember you`
+- `/verse list` — see past verse pairs
+- Prefix: `!verse add 2:152 your line`, `!verse list`
+
+**14. Dua for Each Other**
+A sealed dua, like a sealed letter — but only the person it was
+written for can open it. The person who wrote it cannot open it.
+
+- `/dua add <text>` — write a short dua for the other person
+- `/dua list` — how many you sent and received, without showing the sealed words
+- Prefix: `!dua <text>`, `!dua list`
+
+**15. Matching Outfits**
+One outfit photo each, per day, side by side. Same pair rule as
+sunsets: with only one photo it says "waiting for the other
+person" — a half pair is never shown as complete.
+
+- `/outfit add [message link]` — save your outfit photo for today
+- `/outfit today` — see today's pair
+- `/outfit list` — see past outfit days
+- Prefix: `!outfit add [link]`, `!outfit today`, `!outfit list`
+
+**16. Pray Together**
+Agree a time to pray together and the bot pings you both at that
+time. The time is in your own city time if you set your city with
+/adhan set first, otherwise UTC.
+
+- `/pray set <time>` — e.g. `/pray set 19:30` or `/pray set 7:30pm`
+- `/pray list` — see your agreed times
+- `/pray cancel [time]` — cancel one time, or all of them
+- Prefix: `!pray set 19:30`, `!pray list`, `!pray cancel [time]`
+
+**17. Adhan — prayer times in your own city**
+You live in different cities, so each of you sets your own city
+and the bot pings each of you at the right time for where you
+are. Times come from the free Aladhan API
+(`api.aladhan.com/v1/timingsByCity`, no key needed), fetched once
+a day per city. A background check runs every minute. Railway
+runs on UTC, so the bot uses the timezone Aladhan returns for
+your city — it never assumes server time is your time. If the
+API is down, it says so plainly and does not guess times.
+
+- `/adhan set <city> <country> [method]` — e.g. `/adhan set Coachella United States`
+- `/adhan today` — both people's prayer times for today, side by side
+- `/adhan next` — the next prayer for each of you
+- `/adhan methods` — the calculation methods (ISNA, method 2, is the default — it fits the US)
+- `/adhan off` — stop the pings for you
+- Prefix: `!adhan set Coachella, United States`, `!adhan today`, `!adhan next`, `!adhan methods`, `!adhan off`
+
+**18. Dua List**
+A shared list of duas, separate from the sealed duas above. Post
+a dua in #dua-list and it is saved automatically. Mark it
+answered when Allah answers it.
+
+- `/duas list` — see the shared list
+- `/duas search <word>` — search it
+- `/duas answered <message link>` — mark a dua as answered
+- Prefix: `!duas list`, `!duas search <word>`, `!duas answered <link>`
+
+**19. Allah's Names**
+The 99 Names, in order, built into the bot — no API needed. One
+Name at a time, never a bulk dump. Each of you shares what it
+means to you, and the Name is marked learned when both of you
+shared.
+
+- `/names today` — the next Name and what it means
+- `/names learn <name> <what it means to you>` — share your reflection on today's Name
+- `/names list` — the Names you learned together, out of 99
+- Prefix: `!names today`, `!names learn Ar-Rahman | what it means to you`, `!names list`
+
+**20. Nikah Deen Prep — every 2 weeks**
+One deen goal for the next 14 days. You cannot set a new goal
+until the 14 days are up or you cancel it. Both of you have to
+mark it done for it to count as complete.
+
+- `/nikahprep set <goal>` — e.g. `/nikahprep set pray Fajr on time together`
+- `/nikahprep check` — the goal and how many days are left
+- `/nikahprep done` — mark your part done
+- `/nikahprep cancel` — cancel the running goal
+- Prefix: `!nikahprep set <goal>`, `!nikahprep check`, `!nikahprep done`, `!nikahprep cancel`
+
+**21. Surah Challenge**
+Memorise a short surah together. Surah names are whatever you
+type — nothing is hard-coded. Update your progress as you learn
+verses, and mark it done when you memorised it. Both of you have
+to mark it done to complete the challenge.
+
+- `/surah challenge <surah>` — e.g. `/surah challenge Al-Ikhlas`
+- `/surah progress <verses>` — how many verses you learned so far
+- `/surah done` — mark it memorised
+- `/surah list` — past challenges
+- Prefix: `!surah challenge <surah>`, `!surah progress <verses>`, `!surah done`, `!surah list`
+
+**22. Quran — the whole Quran, from Quran.com**
+Everything is fetched on demand from the official Quran.com API v4
+(`api.quran.com`, no key needed) — the bot never embeds the Quran
+text itself. Only surah names and verse counts live in the bot, as
+metadata, so it can check a reference without a network call.
+Answers are cached in `data/quran_cache.json` (verses for 30 days,
+search results for a day, a random verse never). When Quran.com
+does not answer, the bot says so plainly and never invents text.
+
+- `/quran verse 2:152` — one ayah: Arabic, transliteration and translation, with a listen link
+- `/quran surah 36` — read a surah, five verses at a time (add a page number for more)
+- `/quran search mercy` — search the Quran by word
+- `/quran random` — a random ayah
+- `/quran juz 1` — read a juz, five verses at a time
+- `/quran page 1` — read a Mushaf page, five verses at a time
+- `/quran audio 2:152 [reciter]` — a listen link for one ayah
+- `/quran tafsir 2:152 [ibn-kathir|maarif]` — a short tafsir excerpt (Ibn Kathir Abridged by default)
+- `/quran words 2:152` — one ayah, word by word, with each word's meaning
+- `/quran info 36` — a surah's background: name, period of revelation, subject and theme
+- `/quran daily` — today's verse, the same one for both of you
+- `/quran translation <name>` — set the translation (Saheeh International is the default)
+- `/quran translations` — the translations the bot can use
+- `/quran reciter <name>` — set the reciter for audio
+- `/quran reciters` — the reciters the bot can use
+- `/quran bookmark 2:152 [note]` — save a verse to return to
+- `/quran bookmarks` — your saved verses
+- `/quran unbookmark 2:152` — remove a saved verse
+- `/quran plan [start]` — Quran in a Month: one juz a day for 30 days
+- Prefix: `!quran verse 2:152`, `!quran surah 36`, `!quran search mercy`, and so on — one `!quran` command with the same words after it
+
+It ties into what you already have: `/verse add` tells you to read
+the verse with `/quran verse`, and starting a `/surah challenge`
+tells you to read the surah with `/quran surah`.
+
+What Quran.com has that the bot does NOT copy, and why:
+
+- **The web reader itself** — the Mushaf page view with Uthmani
+  script, fonts and themes is a website, not a chat. In Discord
+  the closest thing is the paginated verses above, plus a link to
+  the same ayah on quran.com in every reply.
+- **Account bookmarks, notes and highlights** — those live in a
+  quran.com account and have no public API. The bot's own
+  `/quran bookmark` saves verses locally instead.
+- **Reading plans (Quran in a Year) and reflections/articles**
+  ("Understand the Quran") — also account/site features with no
+  public API. The bot's `/quran plan` is its own simple version:
+  one juz a day for 30 days. Surah background comes from
+  `/quran info` instead of the articles.
+- **Word-by-word audio and Tajweed colouring** — Discord cannot
+  play word audio inline or colour Arabic text. `/quran words`
+  gives the same words, transliterations and meanings as text,
+  and `/quran audio` gives the full ayah to listen to.
+
+What the bot does use from Quran.com: all 114 surahs with names,
+Arabic names, verse counts, revelation place and meaning; all
+6236 ayahs in Uthmani text; transliteration; translations
+(Saheeh International, Yusuf Ali, Pickthall, Abdel Haleem,
+T. Usmani, Al-Hilali & Khan); tafsir (Ibn Kathir Abridged,
+Ma'arif al-Qur'an); audio from 12 reciters; word-by-word
+translation and transliteration; juz, hizb, ruku, manzil and
+Mushaf page numbers for every ayah; and search across the whole
+Quran.
+
+## Auto-setup — one command
+
+```
+/setup
+```
+
+or `!setup`. It creates a category **Our Memories** with:
+
+- #memories — post photos here, they get saved automatically
+- #journal — notes live here
+- #letters — sealed letters are posted here
+- #love-notes — voice messages posted here are saved as love notes
+- #future-home — photos posted here go to the future-home board
+- #pets — photos posted here are saved as pet memories
+- #dua-list — duas posted here are saved to the shared dua list
+
+It reuses any of those that already exist, so running it twice is
+safe. No channel IDs, no config file, no manual setup.
+
+`/help` (or `!help`) lists everything in plain language.
+Errors are short, plain, and only visible to you.
+
+## What it does NOT do
+
+No daily throwback, no countdown, no games, no levelling, no
+moderation. It does not change, delete, or repost your photos.
+It only indexes the photos you post in #memories.
+
+## Embeds — same style as Wild
+
+Copied from Wild (`guard-fix/scripts/src/wild/embeds.ts`):
+
+- No colour set at all — the embed has no accent bar and blends into
+  the chat. Do not add a colour back (not black, not dark grey).
+- Plain title only, no emoji in titles, no footer, no timestamp.
+- Small replies (confirmations, errors, one-line hints) are embeds
+  too — the short text in the description of a colourless embed with
+  no title. No plain-text replies anywhere.
+- Lists show 10 at a time, with "Showing 10 of 23." when there are more
+
+## Permissions — invite
+
+Keepsake needs: Manage Channels (for /setup), View Channels,
+Send Messages, Embed Links, Attach Files, Read Message History,
+Add Reactions, Use Application Commands.
+
+Shortcut invite URL (replace `YOUR_CLIENT_ID` with the application's client ID):
+
+```
+https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot%20applications.commands&permissions=2147601488
+```
+
+Or use the portal's URL generator and tick those permissions,
+with the `bot` and `applications.commands` scopes.
+
+Intents to switch on in the Developer Portal, under Bot →
+Privileged Gateway Intents:
+
+- **Server Members Intent** — on
+- **Message Content Intent** — on (needed for `!` commands and photo detection)
+
+## Data — where photos are saved
+
+Saved lists live in JSON files:
+
+```
+data/memories.json   — {"memories": [...]}
+data/journal.json    — {"notes": [...]}
+data/letters.json    — {"letters": [...]}
+data/dates.json      — {"entries": {...}, "history": [...]}
+data/movies.json     — {"entries": {...}, "history": [...]}
+data/lovenotes.json  — {"notes": [...]}
+data/cook.json       — {"entries": {...}, "history": [...]}
+data/reading.json    — {"active": {...} | null, "history": [...]}
+data/future_home.json — {"photos": [...]}
+data/pets.json       — {"pets": [...]}
+data/sunsets.json    — {"days": {"2026-12-02": {...}}}
+data/quran.json      — {"translation_id": 20, "reciter_id": 1, "tafsir_id": 169, "bookmarks": [], "plan_start": null}
+data/quran_cache.json — {"<api url>": {"fetched_at": "...", "data": {...}}} — cached Quran.com answers
+```
+
+Cook entries clear after each pick; the pick (plus any cooked-it
+photos) stays in `history`. Reading sessions save both lines
+together in one history entry. Sunset days hold one photo per
+person per day; adding again replaces your earlier one that day.
+
+Date-night and movie-night entries clear after each pick; the pick
+itself (plus any rating) stays in `history`. Love notes store the
+text, or the audio link for voice notes — the audio itself stays
+in Discord, it is never transcribed or downloaded.
+
+Each memory stores the author, date, caption, attachment URL and
+message jump link — not the photo file itself. The photos stay in
+Discord; Keepsake stores the links to them.
+
+**Railway warning: Railway's disk is wiped on every redeploy
+unless you use a Volume.** Without a Volume, a redeploy can lose
+the saved lists (the photos themselves are still in Discord, so
+re-posting or re-running is possible, but the index is gone).
+Mount a Volume — see the Railway section below.
+
+Locally, the code creates `data/` if it is missing. Set `DATA_DIR`
+to change where the files live.
+
+## Phone-first setup (no computer)
+
+You only need a phone. Every step is in a mobile browser — ask for
+the desktop site when a button is hidden on mobile.
+
+### 1. Developer Portal app — 5 lines
+
+1. Open discord.com/developers/applications in your browser, tap New Application, name it **Keepsake**, tap Create.
+2. Tap Bot on the left, tap Reset Token, copy the token somewhere safe. Discord shows it once.
+3. On the same Bot page, under Privileged Gateway Intents, turn on **Server Members Intent** and **Message Content Intent**, tap Save Changes.
+4. Tap OAuth2 on the left, then URL Generator. Tick `bot` and `applications.commands`, tick the permissions listed above, copy the URL at the bottom.
+5. Open that URL in a new tab, pick your private server, tap Authorise.
+
+### 2. GitHub repo — 5 lines
+
+1. Open github.com, sign in as **jonahxk8**, tap + then New repository.
+2. Name it **keepsake**, leave it Public, tap Create repository.
+3. On the empty repo page, tap "uploading an existing file".
+4. Upload every file from this folder (bot.py, logic.py, requirements.txt, Procfile, railway.json, .python-version, runtime.txt, README.md, .env.example, .gitignore, tests/test_logic.py, tests/test_quran.py). Request the desktop site if the upload button is hidden.
+5. Tap Commit changes. Check the file list shows bot.py at the top level, not inside a subfolder.
+
+### 3. Railway deploy — 5 lines
+
+1. Open railway.app, sign in, tap New Project, tap Deploy from GitHub repo, pick **keepsake**.
+2. Railway will detect Python and start a deploy. Wait for it to finish once, even though it will crash without a token — that is expected.
+3. Tap the service, tap Variables, tap New Variable, add the variables from the box below.
+4. Tap Settings, scroll to Volumes, tap Add Volume, mount path `/data`. (This is what keeps your saved lists after a redeploy.)
+5. Tap Deployments, tap Redeploy. When the log says "Keepsake is online", it is running.
+
+**Railway variables — copy and paste these:**
+
+```
+DISCORD_TOKEN=<paste the token from step 1 here>
+DATA_DIR=/data
+```
+
+Only `DISCORD_TOKEN` is a secret. Never put it in a file, a
+message, or the repo. If it ever leaks, reset it in the Developer
+Portal and update the Railway variable.
+
+### 4. Invite — 1 line
+
+1. Open the invite URL from the Permissions section above, pick your private server, tap Authorise. The bot appears offline until Railway is running.
+
+### 5. Run /setup — 5 lines
+
+1. In your private server, type `/setup` and send it.
+2. Check the category **Our Memories** appears, with #memories, #journal, #letters, #love-notes, #future-home, #pets and #dua-list.
+3. Post a photo in #memories with a caption, e.g. "beach day".
+4. Type `/vault list` — your photo should be there.
+5. Type `/backup` — it should say 1 photo saved.
+
+### 6. Test each feature — 5 lines
+
+1. Vault: `/vault search beach` finds the photo you just posted.
+2. Journal: reply to that photo with `!journal our first beach day`, then `/journal view` with its message link.
+3. Safe Keeper: `/find 2026-12` finds it by month; `/export` downloads the month.
+4. Letters: `/letter write thinking of you` — tap Open on the sealed letter. It opens only for you.
+5. Date night: you add one idea with `/datenight add picnic`, she adds one with `/datenight add stargazing`, then `/datenight pick` — it picks one at random. Try `/datenight pick` with only one of you entered first: it says it is waiting.
+6. Movie night: same flow with `/movienight add`, `/movienight pick`, then `/movienight rate 5 loved it`.
+7. Love notes: `/lovenote add thinking of you`, then `/lovenote list`. Post a voice message in #love-notes and check `/lovenote list` again — it is saved with a link to play it.
+8. Cook: `/cook add pasta`, she adds one, `/cook pick`, then `/cook done` with your photo's message link.
+9. Reading: `/reading start 5` (5 minutes, to test), wait for the ping, then both share a line — one types it in the channel, one uses `/reading line`. Then `/reading list`.
+10. Future home: post a photo in #future-home, then `/home list`. Check `/vault list` does not show it.
+11. Pets: react 🐾 to a photo in #memories, then `/pets list`.
+12. Sunset: `/sunset add` with your sunset photo's message link, then `/sunset today` — it says waiting for the other person.
+13. Help: `/help` shows the whole list.
+14. Quran: `/quran verse 2:152` shows the ayah in Arabic, transliteration and translation. Try `/quran random` and `/quran daily` too — and `/quran bookmark 2:152` then `/quran bookmarks`.
+
+## Railway — worker, not a website
+
+- This is a **worker**: it connects to Discord and stays online. It serves no web page and needs no PORT.
+- `Procfile` is `worker: python bot.py`. `railway.json` sets the start command to `python bot.py` with restart on failure and no healthcheck.
+- Python is pinned by `.python-version` (3.12) and `runtime.txt` (python-3.12.0).
+- `requirements.txt` pins `discord.py==2.7.1`.
+- In Railway, deploy the service as a **Worker**. Do not add a domain, a PORT variable, or a healthcheck — there is nothing to check over HTTP.
+- Data persistence is the Volume in step 3 above: mount at `/data`, set `DATA_DIR=/data`. The code reads `DATA_DIR` and creates the folder if it is missing. Without the Volume, `DATA_DIR` defaults to `data` and the lists are lost on redeploy.
+
+## Files
+
+```
+keepsake/
+  bot.py            — Discord bot (slash + ! commands, auto-setup, letters, picks, love notes, cook, reading timer, home, pets, sunsets, verses, duas, outfits, pray, adhan, dua list, Names, nikah prep, surah challenges, Quran)
+  logic.py          — pure logic: months, search, journal, letters, picks, love notes, cook, reading timer, pets, sunsets, verses, duas, outfits, pray, adhan, dua list, Names, nikah prep, surah challenges, Quran (tested offline)
+  tests/test_logic.py — offline unit tests, no token needed
+  tests/test_reading_timer.py — offline test for the reading timer task (mocked 0.05s timer)
+  tests/test_new_features.py — offline tests for verses, duas, outfits, pray and Adhan (mocked Aladhan response, no live API)
+  tests/test_deen_features.py — offline tests for the dua list, Allah's Names, nikah prep (mocked dates) and surah challenges
+  tests/test_quran.py — offline tests for the Quran.com integration (mocked API responses copied from real ones, no live API)
+  requirements.txt  — discord.py==2.7.1
+  Procfile          — worker: python bot.py
+  railway.json      — Railway Nixpacks worker config
+  .python-version   — 3.12
+  runtime.txt       — python-3.12.0
+  .env.example      — DISCORD_TOKEN and DATA_DIR, no real values
+  .gitignore        — ignores data/, .env, __pycache__
+  data/.gitkeep     — keeps the data folder in git (real data is never committed)
+  README.md         — this file
+```
+
+## Commands — full list
+
+| Command | What it does |
+|---|---|
+| `/setup` / `!setup` | Create #memories, #journal, #letters, #love-notes, #future-home, #pets, #dua-list |
+| `/help` / `!help` | Plain-language list of everything |
+| `/vault list [month]` / `!vault [month]` | One month's photos |
+| `/vault search <word>` / `!vault search <word>` | Search saved photos |
+| `/journal add <note> [link]` / reply `!journal <note>` | Add a note to a photo |
+| `/journal view <link>` / `!journal view <link>` | See notes on a photo |
+| `/find <word or date>` / `!find <word or date>` | Find a saved photo |
+| `/backup` / `!backup` | Counts of everything saved |
+| `/export [month]` / `!export [month]` | Download a month as .txt + .json |
+| `/letter write <text> [photo link]` / `!letter <text>` | Send a sealed letter |
+| `/letters` / `!letters` | List sealed and opened letters |
+| `/datenight add <idea>` / `!datenight add <idea>` | Enter a date-night idea |
+| `/datenight list` / `!datenight list` | See both people's ideas |
+| `/datenight pick` / `!datenight pick` | Pick one at random (both must have entered) |
+| `/movienight add <title>` / `!movienight add <title>` | Enter a movie |
+| `/movienight list` / `!movienight list` | See both people's movies |
+| `/movienight pick` / `!movienight pick` | Pick one at random (both must have entered) |
+| `/movienight rate <1-5> [note]` / `!movienight rate <1-5> [note]` | Rate the picked movie |
+| `/lovenote add <text>` / `!lovenote <text>` | Save a one-line love note |
+| `/lovenote list` / `!lovenote list` | See recent love notes (text or voice) |
+| `/cook add <dish>` / `!cook add <dish>` | Enter a dish to cook together |
+| `/cook list` / `!cook list` | See both people's dishes |
+| `/cook pick` / `!cook pick` | Pick a dish at random (both must have entered) |
+| `/cook done [link]` / `!cook done [link]` | Attach your cooked-it photo |
+| `/reading start [minutes] [book]` / `!reading start [minutes] [book]` | Start a reading timer (default 30 min) |
+| `/reading line <text>` / `!reading line <text>` | Share your favourite line when it rings |
+| `/reading list` / `!reading list` | See past reading hours |
+| `/reading cancel` / `!reading cancel` | Stop a running timer |
+| `/home list` / `!home` | See the future-home board |
+| `/home search <word>` / `!home search <word>` | Search the future-home board |
+| `/pets add [link] [name]` / `!pets add [link] [name]` | Save a photo as a pet memory |
+| `/pets list` / `!pets list` | See your pet photos |
+| `/sunset add [link] [place]` / `!sunset add [link] [place]` | Save your sunset photo for today |
+| `/sunset today` / `!sunset today` | See today's sunset pair |
+| `/sunset list` / `!sunset list` | See past sunset days |
+| `/verse add <reference> <line>` / `!verse add 2:152 <line>` | Share a verse + one line about it |
+| `/verse list` / `!verse list` | See past verse pairs |
+| `/dua add <text>` / `!dua <text>` | Sealed dua, only the other person can open it |
+| `/dua list` / `!dua list` | Sent and received duas, no sealed words shown |
+| `/outfit add [link]` / `!outfit add [link]` | Save your outfit photo for today |
+| `/outfit today` / `!outfit today` | See today's outfit pair |
+| `/outfit list` / `!outfit list` | See past outfit days |
+| `/pray set <time>` / `!pray set <time>` | Agree a time to pray together |
+| `/pray list` / `!pray list` | See agreed prayer times |
+| `/pray cancel [time]` / `!pray cancel [time]` | Cancel one time, or all |
+| `/adhan set <city> <country> [method]` / `!adhan set <city>, <country>` | Set your city for prayer times |
+| `/adhan today` / `!adhan today` | Both people's prayer times today |
+| `/adhan next` / `!adhan next` | The next prayer for each of you |
+| `/adhan methods` / `!adhan methods` | Calculation methods (ISNA = 2, default) |
+| `/adhan off` / `!adhan off` | Stop your prayer-time pings |
+| `/duas list` / `!duas list` | See the shared dua list |
+| `/duas search <word>` / `!duas search <word>` | Search the shared dua list |
+| `/duas answered <link>` / `!duas answered <link>` | Mark a dua as answered |
+| `/names today` / `!names today` | The next Name of Allah |
+| `/names learn <name> <reflection>` / `!names learn <name> | <reflection>` | Share what today's Name means to you |
+| `/names list` / `!names list` | Names you learned, out of 99 |
+| `/nikahprep set <goal>` / `!nikahprep set <goal>` | Set one deen goal for 14 days |
+| `/nikahprep check` / `!nikahprep check` | Goal + days left |
+| `/nikahprep done` / `!nikahprep done` | Mark your part done (both to complete) |
+| `/nikahprep cancel` / `!nikahprep cancel` | Cancel the running goal |
+| `/surah challenge <surah>` / `!surah challenge <surah>` | Start memorising a surah together |
+| `/surah progress <verses>` / `!surah progress <verses>` | Update verses learned |
+| `/surah done` / `!surah done` | Mark it memorised (both to complete) |
+| `/surah list` / `!surah list` | See past surah challenges |
+| `/quran verse 2:152` / `!quran verse 2:152` | One ayah: Arabic, transliteration, translation |
+| `/quran surah 36 [page]` / `!quran surah 36 [page]` | Read a surah, five verses at a time |
+| `/quran search <word>` / `!quran search <word>` | Search the Quran |
+| `/quran random` / `!quran random` | A random ayah |
+| `/quran juz 1 [page]` / `!quran juz 1 [page]` | Read a juz, five verses at a time |
+| `/quran page 1 [page]` / `!quran page 1 [page]` | Read a Mushaf page, five verses at a time |
+| `/quran audio 2:152 [reciter]` / `!quran audio 2:152 [reciter]` | A listen link for one ayah |
+| `/quran tafsir 2:152` / `!quran tafsir 2:152` | A short tafsir excerpt for one ayah |
+| `/quran words 2:152` / `!quran words 2:152` | One ayah, word by word |
+| `/quran info 36` / `!quran info 36` | A surah's background |
+| `/quran daily` / `!quran daily` | Today's verse, the same for both of you |
+| `/quran translation <name>` / `!quran translation <name>` | Set the translation |
+| `/quran translations` / `!quran translations` | The translations the bot can use |
+| `/quran reciter <name>` / `!quran reciter <name>` | Set the reciter for audio |
+| `/quran reciters` / `!quran reciters` | The reciters the bot can use |
+| `/quran bookmark 2:152 [note]` / `!quran bookmark 2:152 [note]` | Save a verse to return to |
+| `/quran bookmarks` / `!quran bookmarks` | Your saved verses |
+| `/quran unbookmark 2:152` / `!quran unbookmark 2:152` | Remove a saved verse |
+| `/quran plan [start]` / `!quran plan [start]` | Quran in a Month: one juz a day for 30 days |
+
+## Tests
+
+Offline, no token needed:
+
+```
+python -m unittest discover -s tests -v
+```
+
+## Verified against
+
+discord.py 2.7.1 docs (discordpy.readthedocs.io): `commands.Bot`
+with `command_prefix="!"`, `intents.message_content = True`,
+`setup_hook` + `await bot.tree.sync()`, `@bot.tree.command`,
+`app_commands.Group`, `interaction.response.send_message(...,
+ephemeral=True)`, `discord.ui.View` with `timeout=None` and a
+`custom_id` button for persistent views, and
+`await bot.process_commands(message)` in `on_message`.
+`discord.ext.tasks.loop(minutes=1)` for the Adhan minute check,
+`urllib.request` in `asyncio.to_thread` for the Aladhan fetch
+(no extra dependency — the timings response is parsed defensively
+and a failed fetch never invents times).
+
+Quran.com API v4 (api.quran.com, no key): `GET /chapters`,
+`GET /verses/by_key/{key}`, `GET /verses/by_chapter/{n}`,
+`GET /verses/by_juz/{n}`, `GET /verses/by_page/{n}`,
+`GET /verses/random`, `GET /search`, `GET /chapters/{id}/info`,
+`GET /resources/translations`, `GET /resources/tafsirs`,
+`GET /resources/recitations` — all fetched live and verified on
+2026-12-02, with `translations={id},57` (57 is the transliteration
+resource), `fields=text_uthmani`, `audio={reciter id}`, and
+`words=true&word_fields=text_uthmani,transliteration,translation`
+for word-by-word. Audio URLs come back relative (e.g.
+`AbdulBaset/Mujawwad/mp3/002152.mp3`) and are completed with the
+`https://verses.quran.com/` base. Tafsir text is read from the
+`tafsirs=<id>` parameter on a verse request, as the current docs
+describe — that one fetch path could not be verified live from
+here (the page fetcher was denied, 503), so the parser accepts
+three response shapes and falls back to a quran.com link when no
+text comes back. The ayah page URL pattern `quran.com/2/152` was
+verified live. The Quran text itself is never embedded in the
+code — only surah names and verse counts, as metadata.

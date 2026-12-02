@@ -1,0 +1,5075 @@
+"""Keepsake — a private memory keeper for a two-person server.
+
+Features (seventeen now, plus auto-setup):
+  1. Memory Vault — photos in #memories are auto-indexed by month.
+  2. Photo Journal — add a note to any photo.
+  3. Safe Keeper — find / count / export saved photos.
+  4. Private Letters — sealed letters only the two of you can open.
+  5. Date Night — both enter ideas, the bot picks one at random.
+  6. Movie Night — both enter titles, the bot picks one, then rate it.
+  7. Love Notes — one-line notes, text or voice, saved for two.
+  8. Cook Together — both enter dishes, the bot picks one, cook it together.
+  9. Reading Hour — a timer, then you both share a favourite line.
+  10. Future Home — its own board for photos of your future home.
+  11. Cozy with Pets — pet photos, saved on their own.
+  12. Sunset for Two — one sunset photo each, per day, side by side.
+  13. Favourite Verse — both share a verse + one line about it.
+  14. Dua for Each Other — a sealed dua only the person it is for can open.
+  15. Matching Outfits — one outfit photo each, per day, side by side.
+  16. Pray Together — agree a time, the bot pings you both.
+  17. Adhan — prayer-time pings, each in your own city and timezone,
+      from the free Aladhan API (no key needed).
+  18. Dua List — a shared list of duas in #dua-list, mark them answered.
+  19. Allah's Names — learn the 99 Names, one at a time, together.
+  20. Nikah Deen Prep — one deen goal every 2 weeks, done together.
+  21. Surah Challenge — memorise a short surah together.
+  22. Quran — the whole Quran from Quran.com (API v4, fetched on
+      demand): read a surah, one ayah, search, random ayah, juz,
+      Mushaf page, audio, tafsir, word-by-word, verse of the day,
+      bookmarks, a 30-day reading plan, and your translation,
+      reciter and tafsir choices.
+
+Setup is one command: /setup (or !setup). It creates the category
+"Our Memories" with #memories, #journal, #letters and #love-notes, reusing any
+that already exist. No channel IDs or config to fill in by hand.
+
+Run: python bot.py   (needs DISCORD_TOKEN in the environment)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import discord
+from discord import app_commands
+from discord.ext import commands, tasks
+
+import logic
+
+# ---------------------------------------------------------------- config
+
+TOKEN = os.environ.get("DISCORD_TOKEN", "").strip()
+# Railway: mount a Volume at /data and set DATA_DIR=/data.
+# Locally / on Railway without a volume it defaults to ./data.
+DATA_DIR = Path(os.environ.get("DATA_DIR", "data"))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+MEMORIES_FILE = DATA_DIR / "memories.json"
+JOURNAL_FILE = DATA_DIR / "journal.json"
+LETTERS_FILE = DATA_DIR / "letters.json"
+DATES_FILE = DATA_DIR / "dates.json"
+MOVIES_FILE = DATA_DIR / "movies.json"
+LOVENOTES_FILE = DATA_DIR / "lovenotes.json"
+COOK_FILE = DATA_DIR / "cook.json"
+READING_FILE = DATA_DIR / "reading.json"
+FUTURE_HOME_FILE = DATA_DIR / "future_home.json"
+PETS_FILE = DATA_DIR / "pets.json"
+SUNSETS_FILE = DATA_DIR / "sunsets.json"
+VERSES_FILE = DATA_DIR / "verses.json"
+DUAS_FILE = DATA_DIR / "duas.json"
+OUTFITS_FILE = DATA_DIR / "outfits.json"
+PRAY_FILE = DATA_DIR / "pray.json"
+ADHAN_FILE = DATA_DIR / "adhan.json"
+DUA_LIST_FILE = DATA_DIR / "dua_list.json"
+NAMES_FILE = DATA_DIR / "names.json"
+NIKAH_PREP_FILE = DATA_DIR / "nikahprep.json"
+SURAH_FILE = DATA_DIR / "surah.json"
+QURAN_FILE = DATA_DIR / "quran.json"
+QURAN_CACHE_FILE = DATA_DIR / "quran_cache.json"
+
+CATEGORY_NAME = "Our Memories"
+CHANNEL_NAMES = {
+    "memories": "memories",
+    "journal": "journal",
+    "letters": "letters",
+    "lovenotes": "love-notes",
+    "futurehome": "future-home",
+    "pets": "pets",
+    "duas": "dua-list",
+}
+PAGE_SIZE = 10
+
+intents = discord.Intents.default()
+intents.message_content = True
+intents.members = True
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def keepsake_embed(title: str, description: str = "") -> discord.Embed:
+    """Wild-style embed: no colour set, plain title, no footer, no thumbnail.
+
+    Wild (guard-fix/scripts/src/wild/embeds.ts) sets no colour at all,
+    so the embed has no accent bar and blends into the chat. Do not add
+    a colour back (not black, not dark grey).
+    """
+    return discord.Embed(title=title, description=description)
+
+
+def message_embed(text: str) -> discord.Embed:
+    """Wild-style small reply: the short text as the description of a
+    colourless embed with no title. No plain-text replies anywhere."""
+    return discord.Embed(description=text)
+
+
+def load_json(path: Path, default: dict) -> dict:
+    try:
+        with path.open(encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else default
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def save_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+    tmp.replace(path)
+
+
+def load_memories() -> list:
+    return load_json(MEMORIES_FILE, {"memories": []}).get("memories", [])
+
+
+def load_journal() -> list:
+    return load_json(JOURNAL_FILE, {"notes": []}).get("notes", [])
+
+
+def load_letters() -> list:
+    return load_json(LETTERS_FILE, {"letters": []}).get("letters", [])
+
+
+def load_pick_session(path: Path) -> dict:
+    data = load_json(path, {"entries": {}, "history": []})
+    data.setdefault("entries", {})
+    data.setdefault("history", [])
+    return data
+
+
+def load_dates() -> dict:
+    return load_pick_session(DATES_FILE)
+
+
+def load_movies() -> dict:
+    return load_pick_session(MOVIES_FILE)
+
+
+def load_love_notes() -> list:
+    return load_json(LOVENOTES_FILE, {"notes": []}).get("notes", [])
+
+
+def load_cook() -> dict:
+    return load_pick_session(COOK_FILE)
+
+
+def load_reading() -> dict:
+    data = load_json(READING_FILE, {"active": None, "history": []})
+    data.setdefault("active", None)
+    data.setdefault("history", [])
+    return data
+
+
+def load_future_home() -> list:
+    return load_json(FUTURE_HOME_FILE, {"photos": []}).get("photos", [])
+
+
+def load_pets() -> list:
+    return load_json(PETS_FILE, {"pets": []}).get("pets", [])
+
+
+def load_sunsets() -> dict:
+    data = load_json(SUNSETS_FILE, {"days": {}})
+    data.setdefault("days", {})
+    return data
+
+
+def load_verses() -> dict:
+    data = load_json(VERSES_FILE, {"pending": None, "history": []})
+    data.setdefault("pending", None)
+    data.setdefault("history", [])
+    return data
+
+
+def load_duas() -> list:
+    return load_json(DUAS_FILE, {"duas": []}).get("duas", [])
+
+
+def load_outfits() -> dict:
+    data = load_json(OUTFITS_FILE, {"days": {}})
+    data.setdefault("days", {})
+    return data
+
+
+def load_pray() -> dict:
+    data = load_json(PRAY_FILE, {"times": []})
+    data.setdefault("times", [])
+    return data
+
+
+def load_adhan() -> dict:
+    data = load_json(ADHAN_FILE, {"users": {}, "cache": {}})
+    data.setdefault("users", {})
+    data.setdefault("cache", {})
+    return data
+
+
+def load_dua_list() -> list:
+    return load_json(DUA_LIST_FILE, {"duas": []}).get("duas", [])
+
+
+def load_names() -> dict:
+    data = load_json(NAMES_FILE, {"pending": None, "learned": []})
+    data.setdefault("pending", None)
+    data.setdefault("learned", [])
+    return data
+
+
+def load_nikahprep() -> dict:
+    data = load_json(NIKAH_PREP_FILE, {"active": None, "history": []})
+    data.setdefault("active", None)
+    data.setdefault("history", [])
+    return data
+
+
+def load_surah() -> dict:
+    data = load_json(SURAH_FILE, {"active": None, "history": []})
+    data.setdefault("active", None)
+    data.setdefault("history", [])
+    return data
+
+
+def load_quran() -> dict:
+    data = load_json(QURAN_FILE, logic.new_quran())
+    base = logic.new_quran()
+    for key, value in base.items():
+        data.setdefault(key, value)
+    return data
+
+
+def load_quran_cache() -> dict:
+    return load_json(QURAN_CACHE_FILE, {})
+
+
+def save_cook(session: dict) -> None:
+    save_pick_session(COOK_FILE, session)
+
+
+def save_reading(state: dict) -> None:
+    save_json(READING_FILE, state)
+
+
+def save_future_home(photos: list) -> None:
+    save_json(FUTURE_HOME_FILE, {"photos": photos})
+
+
+def save_pets(pets: list) -> None:
+    save_json(PETS_FILE, {"pets": pets})
+
+
+def save_sunsets(store: dict) -> None:
+    save_json(SUNSETS_FILE, store)
+
+
+def save_verses(state: dict) -> None:
+    save_json(VERSES_FILE, state)
+
+
+def save_duas(duas: list) -> None:
+    save_json(DUAS_FILE, {"duas": duas})
+
+
+def save_outfits(store: dict) -> None:
+    save_json(OUTFITS_FILE, store)
+
+
+def save_pray(store: dict) -> None:
+    save_json(PRAY_FILE, store)
+
+
+def save_adhan(settings: dict) -> None:
+    save_json(ADHAN_FILE, settings)
+
+
+def save_dua_list(duas: list) -> None:
+    save_json(DUA_LIST_FILE, {"duas": duas})
+
+
+def save_names(state: dict) -> None:
+    save_json(NAMES_FILE, state)
+
+
+def save_nikahprep(state: dict) -> None:
+    save_json(NIKAH_PREP_FILE, state)
+
+
+def save_surah(state: dict) -> None:
+    save_json(SURAH_FILE, state)
+
+
+def save_quran(state: dict) -> None:
+    save_json(QURAN_FILE, state)
+
+
+def save_quran_cache(cache: dict) -> None:
+    save_json(QURAN_CACHE_FILE, cache)
+
+
+def save_pick_session(path: Path, session: dict) -> None:
+    save_json(path, session)
+
+
+def save_dates(session: dict) -> None:
+    save_pick_session(DATES_FILE, session)
+
+
+def save_movies(session: dict) -> None:
+    save_pick_session(MOVIES_FILE, session)
+
+
+def save_love_notes(notes: list) -> None:
+    save_json(LOVENOTES_FILE, {"notes": notes})
+
+
+def save_memories(memories: list) -> None:
+    save_json(MEMORIES_FILE, {"memories": memories})
+
+
+def save_journal(notes: list) -> None:
+    save_json(JOURNAL_FILE, {"notes": notes})
+
+
+def save_letters(letters: list) -> None:
+    save_json(LETTERS_FILE, {"letters": letters})
+
+
+# ---------------------------------------------------------------- setup
+
+def find_channel(guild: discord.Guild, name: str) -> discord.TextChannel | None:
+    for channel in guild.text_channels:
+        if channel.name.lower() == name.lower():
+            return channel
+    return None
+
+
+def find_category(guild: discord.Guild, name: str) -> discord.CategoryChannel | None:
+    for category in guild.categories:
+        if category.name.lower() == name.lower():
+            return category
+    return None
+
+
+async def do_setup(guild: discord.Guild) -> dict:
+    """Create (or reuse) the category + 6 channels. Idempotent.
+
+    Returns {"category": ..., "channels": {"memories": ..., ...},
+             "created": [names created this run]}.
+    """
+    category = find_category(guild, CATEGORY_NAME)
+    if category is None:
+        category = await guild.create_category(CATEGORY_NAME)
+    channels: dict[str, discord.TextChannel] = {}
+    created: list[str] = []
+    for key, name in CHANNEL_NAMES.items():
+        existing = find_channel(guild, name)
+        if existing is not None:
+            channels[key] = existing
+        else:
+            channels[key] = await guild.create_text_channel(name, category=category)
+            created.append(f"#{name}")
+    return {"category": category, "channels": channels, "created": created}
+
+
+def memories_channel(guild: discord.Guild) -> discord.TextChannel | None:
+    return find_channel(guild, "memories")
+
+
+def letters_channel(guild: discord.Guild) -> discord.TextChannel | None:
+    return find_channel(guild, "letters")
+
+
+def love_notes_channel(guild: discord.Guild) -> discord.TextChannel | None:
+    return find_channel(guild, "love-notes")
+
+
+def future_home_channel(guild: discord.Guild) -> discord.TextChannel | None:
+    return find_channel(guild, "future-home")
+
+
+def pets_channel(guild: discord.Guild) -> discord.TextChannel | None:
+    return find_channel(guild, "pets")
+
+
+def dua_list_channel(guild: discord.Guild) -> discord.TextChannel | None:
+    return find_channel(guild, "dua-list")
+
+
+def human_member_ids(guild: discord.Guild) -> list[int]:
+    return [m.id for m in guild.members if not m.bot]
+
+
+# ---------------------------------------------------------------- letters view
+
+class LetterView(discord.ui.View):
+    """Persistent 'Open' button for a sealed letter.
+
+    timeout=None + a fixed custom_id per letter makes the button keep
+    working after a restart, as long as the view is re-registered in
+    setup_hook (see KeepsakeBot).
+    """
+
+    def __init__(self, letter_id: str):
+        super().__init__(timeout=None)
+        self.letter_id = letter_id
+        button = discord.ui.Button(
+            label="Open",
+            style=discord.ButtonStyle.secondary,
+            custom_id=f"keepsake_open:{letter_id}",
+        )
+        button.callback = self.open_letter
+        self.add_item(button)
+
+    async def open_letter(self, interaction: discord.Interaction, button: discord.ui.Button):
+        letters = load_letters()
+        letter = next((x for x in letters if x.get("id") == self.letter_id), None)
+        if letter is None:
+            await interaction.response.send_message(embed=message_embed("That letter is gone."), ephemeral=True)
+            return
+        if not logic.can_open_letter(letter, interaction.user.id):
+            await interaction.response.send_message(embed=message_embed("This letter is not for you."), ephemeral=True)
+            return
+        first_open = logic.mark_opened(letter, interaction.user.id)
+        if first_open:
+            save_letters(letters)
+        text = letter.get("text", "")
+        description = text if len(text) <= 4000 else text[:3997] + "..."
+        if letter.get("photo_message_id"):
+            description += f"\n\nPhoto message: {letter['photo_message_id']}"
+        embed = keepsake_embed(f"Letter from {letter.get('author_name', 'unknown')}", description)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+def letter_sealed_embed(letter: dict) -> discord.Embed:
+    date = (letter.get("created_at") or "")[:10]
+    status = "Sealed" if letter.get("sealed") else "Opened"
+    return keepsake_embed(
+        "A sealed letter",
+        f"From {letter.get('author_name', 'unknown')} — {date}\n"
+        f"Status: {status}\n\n"
+        "Only the two of you can open it. Tap Open below.",
+    )
+
+
+# ---------------------------------------------------------------- sealed duas
+
+class DuaView(discord.ui.View):
+    """Persistent 'Open' button for a sealed dua.
+
+    Same pattern as LetterView, except only the recipient — never
+    the person who wrote it — can open it.
+    """
+
+    def __init__(self, dua_id: str):
+        super().__init__(timeout=None)
+        self.dua_id = dua_id
+        button = discord.ui.Button(
+            label="Open",
+            style=discord.ButtonStyle.secondary,
+            custom_id=f"keepsake_dua_open:{dua_id}",
+        )
+        button.callback = self.open_dua
+        self.add_item(button)
+
+    async def open_dua(self, interaction: discord.Interaction, button: discord.ui.Button):
+        duas = load_duas()
+        dua = next((x for x in duas if x.get("id") == self.dua_id), None)
+        if dua is None:
+            await interaction.response.send_message(embed=message_embed("That dua is gone."), ephemeral=True)
+            return
+        if not logic.can_open_dua(dua, interaction.user.id):
+            await interaction.response.send_message(embed=message_embed("This dua is for the other person."), ephemeral=True)
+            return
+        first_open = logic.mark_dua_opened(dua, interaction.user.id)
+        if first_open:
+            save_duas(duas)
+        text = dua.get("text", "")
+        description = text if len(text) <= 4000 else text[:3997] + "..."
+        embed = keepsake_embed(f"A dua from {dua.get('author_name', 'unknown')}", description)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+def dua_sealed_embed(dua: dict) -> discord.Embed:
+    date = (dua.get("created_at") or "")[:10]
+    status = "Sealed" if dua.get("sealed") else "Opened"
+    return keepsake_embed(
+        "A sealed dua",
+        f"From {dua.get('author_name', 'unknown')} — {date}\n"
+        f"Status: {status}\n\n"
+        "Only the person it was written for can open it. Tap Open below.",
+    )
+
+
+# ---------------------------------------------------------------- reading timer
+
+reading_task: asyncio.Task | None = None
+
+
+def parse_iso(text: str | None) -> datetime | None:
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def start_reading_task(delay_seconds: float) -> None:
+    """(Re)start the in-memory timer task for a running reading hour."""
+    global reading_task
+    if reading_task is not None and not reading_task.done():
+        reading_task.cancel()
+    reading_task = asyncio.create_task(run_reading_timer(max(0.0, delay_seconds)))
+
+
+async def run_reading_timer(delay_seconds: float) -> None:
+    await asyncio.sleep(delay_seconds)
+    await reading_timer_done()
+
+
+async def reading_timer_done() -> None:
+    """The timer rang: start collecting lines and ping both of you."""
+    global reading_task
+    reading_task = None
+    state = load_reading()
+    active = logic.finish_reading_timer(state)
+    if active is None:
+        return
+    save_reading(state)
+    guild = bot.get_guild(active["guild_id"]) if active.get("guild_id") else None
+    if guild is None:
+        return
+    channel = guild.get_channel(active["channel_id"])
+    if not isinstance(channel, discord.TextChannel):
+        return
+    mentions = " ".join(f"<@{mid}>" for mid in human_member_ids(guild))
+    book = f" — {active['book']}" if active.get("book") else ""
+    try:
+        await channel.send(
+            embed=keepsake_embed(
+                "Reading time is up",
+                f"{mentions}\n\n"
+                f"{active['minutes']} minutes{book} — done.\n\n"
+                "Share your favourite line: just type it here, "
+                "or use /reading line.",
+            )
+        )
+    except discord.DiscordException:
+        pass
+
+
+def cancel_reading_task() -> None:
+    global reading_task
+    if reading_task is not None and not reading_task.done():
+        reading_task.cancel()
+    reading_task = None
+
+
+# ---------------------------------------------------------------- adhan (prayer-time pings)
+
+async def fetch_adhan_timings(city: str, country: str, method: int, date_ddmmyyyy: str) -> dict | None:
+    """Fetch one day of prayer times from the free Aladhan API
+    (timingsByCity, no key needed). Returns the parsed timings, or
+    None when the request fails or the response is not as expected.
+    Never invents times."""
+    query = urllib.parse.urlencode({"city": city, "country": country, "method": method})
+    url = f"https://api.aladhan.com/v1/timingsByCity/{date_ddmmyyyy}?{query}"
+
+    def _get():
+        req = urllib.request.Request(url, headers={"User-Agent": "Keepsake/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+            return None
+
+    payload = await asyncio.to_thread(_get)
+    if payload is None:
+        return None
+    return logic.parse_adhan_response(payload)
+
+
+async def fetch_quran(path: str, params: dict | None = None, cache_hours: float = 0) -> dict | None:
+    """Fetch one thing from the Quran.com API v4 (no key needed).
+
+    path is e.g. "/verses/by_key/2:152". When cache_hours is given,
+    the response is kept in data/quran_cache.json that long — verses
+    never change, so they are cached for 30 days; search results for
+    a day; a random verse is never cached. Returns None when the API
+    does not answer or the response is not JSON. Never invents text.
+    """
+    query = dict(params or {})
+    query.setdefault("language", "en")
+    url = f"{logic.QURAN_API_BASE}{path}?{urllib.parse.urlencode(query)}"
+    if cache_hours > 0:
+        cache = load_quran_cache()
+        cached = logic.quran_cache_get(cache, url, cache_hours, now_iso())
+        if cached is not None:
+            return cached
+
+    def _get():
+        req = urllib.request.Request(url, headers={"User-Agent": "Keepsake/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+            return None
+
+    payload = await asyncio.to_thread(_get)
+    if payload is None:
+        return None
+    if cache_hours > 0:
+        cache = load_quran_cache()
+        logic.quran_cache_put(cache, url, payload, now_iso())
+        save_quran_cache(cache)
+    return payload
+
+
+async def ensure_adhan_cache(settings: dict, user: dict) -> dict | None:
+    """Today's timings for one person, fetching from Aladhan when the
+    cache is empty or from another day. Returns None when the API is
+    down — the caller then says so plainly instead of guessing."""
+    key = str(user["user_id"])
+    cache = settings.setdefault("cache", {})
+    entry = cache.get(key)
+    today_local = None
+    if entry and entry.get("timezone") and entry.get("date"):
+        try:
+            tz = ZoneInfo(entry["timezone"])
+            today_local = datetime.now(timezone.utc).astimezone(tz).date().isoformat()
+        except Exception:
+            today_local = None
+    if entry and today_local and entry.get("date") == today_local and entry.get("timings"):
+        return entry
+    date_str = datetime.now(timezone.utc).strftime("%d-%m-%Y")
+    parsed = await fetch_adhan_timings(user["city"], user["country"], user["method"], date_str)
+    if parsed is None:
+        return None
+    cache[key] = parsed
+    user["tz"] = parsed["timezone"]
+    save_adhan(settings)
+    return parsed
+
+
+async def adhan_day_text(guild: discord.Guild) -> str:
+    """Both people's prayer times for today, side by side."""
+    settings = load_adhan()
+    users = [
+        logic.adhan_user(settings, mid)
+        for mid in human_member_ids(guild)
+    ]
+    users = [u for u in users if u and u.get("enabled")]
+    if not users:
+        return "No one has set a city yet. Use /adhan set <city> <country>."
+    parts = []
+    for user in users:
+        entry = await ensure_adhan_cache(settings, user)
+        if entry is not None:
+            parts.append(logic.format_adhan_day(user, entry["timings"]))
+            continue
+        old = (settings.get("cache") or {}).get(str(user["user_id"]))
+        if old and old.get("timings"):
+            parts.append(
+                logic.format_adhan_day(user, old["timings"])
+                + "\n  (Yesterday's times — I could not fetch today's, so they may be a minute or two off.)"
+            )
+        else:
+            parts.append(
+                f"{user.get('user_name', 'unknown')} — {user.get('city')}, {user.get('country')}\n"
+                "  I could not get prayer times right now. Try again in a bit."
+            )
+    save_adhan(settings)
+    return "\n\n".join(parts)
+
+
+async def adhan_next_text(guild: discord.Guild) -> str:
+    """The next prayer for each person who set a city."""
+    settings = load_adhan()
+    users = [
+        logic.adhan_user(settings, mid)
+        for mid in human_member_ids(guild)
+    ]
+    users = [u for u in users if u and u.get("enabled")]
+    if not users:
+        return "No one has set a city yet. Use /adhan set <city> <country>."
+    now = datetime.now(timezone.utc)
+    lines = []
+    for user in users:
+        entry = await ensure_adhan_cache(settings, user)
+        if entry is None:
+            lines.append(
+                f"{user.get('user_name', 'unknown')} — I could not get prayer times right now. Try again in a bit."
+            )
+            continue
+        nxt = logic.next_prayer(entry["timings"], entry["timezone"], entry["date"], now)
+        if nxt is not None:
+            name, when = nxt
+            lines.append(
+                f"{user.get('user_name', 'unknown')} — next is {name} at "
+                f"{when.strftime('%H:%M')} ({entry['timezone']})."
+            )
+            continue
+        # All of today's prayers have passed — look at tomorrow's Fajr.
+        try:
+            tz = ZoneInfo(entry["timezone"])
+            tomorrow = now.astimezone(tz).date() + timedelta(days=1)
+        except Exception:
+            tomorrow = now.date() + timedelta(days=1)
+        parsed = await fetch_adhan_timings(
+            user["city"], user["country"], user["method"],
+            tomorrow.strftime("%d-%m-%Y"),
+        )
+        if parsed is not None and parsed["timings"].get("Fajr"):
+            lines.append(
+                f"{user.get('user_name', 'unknown')} — today's prayers are done. "
+                f"First tomorrow is Fajr at {parsed['timings']['Fajr']} ({entry['timezone']})."
+            )
+        else:
+            lines.append(
+                f"{user.get('user_name', 'unknown')} — today's prayers are done."
+            )
+    save_adhan(settings)
+    return "\n".join(lines)
+
+
+async def adhan_check_once() -> None:
+    """One pass of the minute-by-minute check: Adhan pings for each
+    person in their own city, plus agreed pray-together times.
+    Guarded by a lock so the startup check and the loop can never
+    run the same minute twice and ping twice."""
+    if adhan_check_once._lock.locked():
+        return
+    async with adhan_check_once._lock:
+        await _adhan_check_once_inner()
+
+
+adhan_check_once._lock = asyncio.Lock()
+
+
+async def _adhan_check_once_inner() -> None:
+    now = datetime.now(timezone.utc)
+    settings = load_adhan()
+    for key, user in list((settings.get("users") or {}).items()):
+        if not user.get("enabled"):
+            continue
+        entry = await ensure_adhan_cache(settings, user)
+        if entry is None:
+            continue
+        due = logic.adhan_due(entry, now)
+        if not due:
+            continue
+        save_adhan(settings)
+        guild = bot.get_guild(user.get("guild_id")) if user.get("guild_id") else None
+        channel = guild.get_channel(user.get("channel_id")) if guild else None
+        if not isinstance(channel, discord.TextChannel):
+            continue
+        for prayer in due:
+            time_str = entry["timings"].get(prayer, "")
+            try:
+                await channel.send(
+                    embed=keepsake_embed(
+                        f"{prayer} — {user.get('city', '')}",
+                        f"<@{user['user_id']}> — {prayer} is now, "
+                        f"{user.get('city', '')} ({time_str}).",
+                    )
+                )
+            except discord.DiscordException:
+                pass
+    pray_store = load_pray()
+    due_pray = logic.pray_due(pray_store, now)
+    if not due_pray:
+        return
+    save_pray(pray_store)
+    for entry in due_pray:
+        guild = bot.get_guild(entry.get("guild_id")) if entry.get("guild_id") else None
+        channel = guild.get_channel(entry.get("channel_id")) if guild else None
+        if guild is None or not isinstance(channel, discord.TextChannel):
+            continue
+        mentions = " ".join(f"<@{mid}>" for mid in human_member_ids(guild))
+        try:
+            await channel.send(
+                embed=keepsake_embed(
+                    "Time to pray together",
+                    f"{mentions}\n\nIt is {entry.get('time')} — time to pray together.",
+                )
+            )
+        except discord.DiscordException:
+            pass
+
+
+@tasks.loop(minutes=1)
+async def adhan_loop() -> None:
+    await adhan_check_once()
+
+
+# ---------------------------------------------------------------- bot
+
+class KeepsakeBot(commands.Bot):
+    async def setup_hook(self) -> None:
+        # Re-register Open buttons for sealed letters so they survive restarts.
+        for letter in load_letters():
+            if letter.get("sealed"):
+                self.add_view(LetterView(str(letter.get("id"))))
+        # Same for sealed duas (only the recipient can open one).
+        for dua in load_duas():
+            if dua.get("sealed"):
+                self.add_view(DuaView(str(dua.get("id"))))
+        # Reading hour: an unfinished timer is never left stuck. If it
+        # already ended while the bot was down, it is noted as expired
+        # and cleared; if it is still running, the timer resumes.
+        state = load_reading()
+        active = state.get("active")
+        if active:
+            ends = parse_iso(active.get("ends_at"))
+            now = datetime.now(timezone.utc)
+            if ends is None or ends <= now:
+                state["active"] = None
+                save_reading(state)
+                print("Reading hour: an unfinished timer had expired, cleared.")
+            else:
+                start_reading_task((ends - now).total_seconds())
+                print("Reading hour: resumed a running timer.")
+        # Adhan: check prayer times every minute, plus agreed
+        # pray-together times. Run once now so a prayer time that
+        # falls in this minute is not missed while waiting.
+        if not adhan_loop.is_running():
+            adhan_loop.start()
+        asyncio.create_task(adhan_check_once())
+        synced = await self.tree.sync()
+        print(f"Synced {len(synced)} slash commands")
+
+
+bot = KeepsakeBot(command_prefix="!", intents=intents, help_command=None)
+
+
+@bot.event
+async def on_ready():
+    print(f"Keepsake is online as {bot.user} in {len(bot.guilds)} server(s)")
+
+
+@bot.event
+async def on_message(message: discord.Message):
+    if message.author.bot or message.guild is None:
+        await bot.process_commands(message)
+        return
+    # Memory Vault: index every photo posted in #memories.
+    # Before /setup has run there is no #memories yet, so index photos
+    # anywhere in the server instead of losing them.
+    channel = memories_channel(message.guild)
+    in_memories = channel is None or message.channel.id == channel.id
+    if in_memories and message.attachments:
+        memories = load_memories()
+        added = False
+        for attachment in message.attachments:
+            if not logic.is_image_filename(attachment.filename, attachment.content_type):
+                continue
+            entry = logic.make_memory_entry(
+                author_id=message.author.id,
+                author_name=message.author.display_name,
+                caption=message.content or "",
+                attachment_url=attachment.url,
+                message_id=message.id,
+                channel_id=message.channel.id,
+                guild_id=message.guild.id,
+                created_iso=message.created_at.isoformat(),
+            )
+            added = logic.add_memory(memories, entry) or added
+        if added:
+            save_memories(memories)
+    # Love Notes: a voice message / audio attachment in #love-notes is
+    # saved as a voice love note automatically. No transcription — the
+    # audio link is stored. Text is only the caption, if they wrote one.
+    love_channel = love_notes_channel(message.guild)
+    if love_channel is not None and message.channel.id == love_channel.id:
+        for attachment in message.attachments:
+            if not logic.is_audio_filename(attachment.filename, attachment.content_type):
+                continue
+            notes = load_love_notes()
+            entry = logic.make_love_note_voice(
+                author_id=message.author.id,
+                author_name=message.author.display_name,
+                audio_url=attachment.url,
+                caption=message.content or "",
+                message_id=message.id,
+                channel_id=message.channel.id,
+                guild_id=message.guild.id,
+                created_iso=message.created_at.isoformat(),
+            )
+            if logic.add_love_note(notes, entry):
+                save_love_notes(notes)
+    # Future Home: photos in #future-home go to their own board,
+    # separate from the Memory Vault.
+    home_channel = future_home_channel(message.guild)
+    if home_channel is not None and message.channel.id == home_channel.id:
+        photos = load_future_home()
+        added_home = False
+        for attachment in message.attachments:
+            if not logic.is_image_filename(attachment.filename, attachment.content_type):
+                continue
+            entry = logic.make_memory_entry(
+                author_id=message.author.id,
+                author_name=message.author.display_name,
+                caption=message.content or "",
+                attachment_url=attachment.url,
+                message_id=message.id,
+                channel_id=message.channel.id,
+                guild_id=message.guild.id,
+                created_iso=message.created_at.isoformat(),
+            )
+            added_home = logic.add_memory(photos, entry) or added_home
+        if added_home:
+            save_future_home(photos)
+    # Pets: photos in #pets are saved as pet memories automatically.
+    pet_channel = pets_channel(message.guild)
+    if pet_channel is not None and message.channel.id == pet_channel.id:
+        pets = load_pets()
+        added_pet = False
+        for attachment in message.attachments:
+            if not logic.is_image_filename(attachment.filename, attachment.content_type):
+                continue
+            entry = logic.make_pet_entry(
+                logic.make_memory_entry(
+                    author_id=message.author.id,
+                    author_name=message.author.display_name,
+                    caption=message.content or "",
+                    attachment_url=attachment.url,
+                    message_id=message.id,
+                    channel_id=message.channel.id,
+                    guild_id=message.guild.id,
+                    created_iso=message.created_at.isoformat(),
+                )
+            )
+            added_pet = logic.add_memory(pets, entry) or added_pet
+        if added_pet:
+            save_pets(pets)
+    # Dua List: any dua posted in #dua-list is saved to the shared
+    # list automatically. Commands (starting with !) are not duas.
+    dua_channel = dua_list_channel(message.guild)
+    if (
+        dua_channel is not None
+        and message.channel.id == dua_channel.id
+        and message.content.strip()
+        and not message.content.strip().startswith("!")
+    ):
+        duas = load_dua_list()
+        entry = logic.make_dua_list_entry(
+            author_id=message.author.id,
+            author_name=message.author.display_name,
+            text=message.content,
+            message_id=message.id,
+            channel_id=message.channel.id,
+            guild_id=message.guild.id,
+            created_iso=message.created_at.isoformat(),
+        )
+        if logic.add_dua_list_entry(duas, entry):
+            save_dua_list(duas)
+    # Reading hour: after the timer rings, the next message from each
+    # person in that channel is their favourite line. Commands are
+    # not lines, and neither is a second message from the same person.
+    reading = load_reading()
+    active = reading.get("active")
+    if (
+        active
+        and active.get("collecting")
+        and message.channel.id == active.get("channel_id")
+        and message.content.strip()
+        and not message.content.strip().startswith("!")
+    ):
+        status, completed = logic.add_reading_line(
+            reading, message.author.id, message.author.display_name,
+            message.content, now_iso(),
+        )
+        if status == "ok":
+            save_reading(reading)
+            if completed is not None:
+                try:
+                    await message.channel.send(
+                        embed=keepsake_embed("Reading hour", logic.format_reading_entry(completed))
+                    )
+                except discord.DiscordException:
+                    pass
+    await bot.process_commands(message)
+
+
+@bot.event
+async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
+    """Cozy with Pets: react 🐾 to a photo in #memories (or #pets)
+    and it is saved as a pet memory."""
+    if payload.guild_id is None or str(payload.emoji) != "🐾":
+        return
+    guild = bot.get_guild(payload.guild_id)
+    if guild is None:
+        return
+    channel = guild.get_channel(payload.channel_id)
+    if not isinstance(channel, discord.TextChannel):
+        return
+    allowed = {memories_channel(guild), pets_channel(guild)}
+    allowed = {c.id for c in allowed if c is not None}
+    if channel.id not in allowed:
+        return
+    try:
+        message = await channel.fetch_message(payload.message_id)
+    except discord.DiscordException:
+        return
+    if message.author.bot:
+        return
+    pets = load_pets()
+    added = False
+    for attachment in message.attachments:
+        if not logic.is_image_filename(attachment.filename, attachment.content_type):
+            continue
+        entry = logic.make_pet_entry(
+            logic.make_memory_entry(
+                author_id=message.author.id,
+                author_name=message.author.display_name,
+                caption=message.content or "",
+                attachment_url=attachment.url,
+                message_id=message.id,
+                channel_id=message.channel.id,
+                guild_id=message.guild.id,
+                created_iso=message.created_at.isoformat(),
+            )
+        )
+        added = logic.add_memory(pets, entry) or added
+    if added:
+        save_pets(pets)
+
+
+@bot.event
+async def on_command_error(ctx: commands.Context, error: Exception):
+    if isinstance(error, commands.CommandNotFound):
+        return
+    await ctx.send(embed=message_embed("Something went wrong. Try again, or run /help."), delete_after=15)
+
+
+# ---------------------------------------------------------------- shared helpers
+
+def vault_list_text(memories: list, month: str | None) -> tuple[str, str]:
+    """Return (title, description) for a month's album."""
+    if month is None:
+        month = logic.latest_month(memories)
+    if month is None:
+        return "Memory Vault", "No photos saved yet. Post a photo in #memories."
+    entries = [m for m in memories if m.get("month") == month]
+    if not entries:
+        return "Memory Vault", f"No photos in {month} yet."
+    entries.sort(key=lambda e: e.get("created_at") or "", reverse=True)
+    lines = [logic.format_memory_line(e) for e in entries[:PAGE_SIZE]]
+    description = "\n".join(lines)
+    if len(entries) > PAGE_SIZE:
+        description += f"\n\nShowing {PAGE_SIZE} of {len(entries)}."
+    return f"Memory Vault — {month}", description
+
+
+def search_text(memories: list, query: str) -> tuple[str, str]:
+    results = logic.search_memories(memories, query)
+    if not results:
+        return "Search", f"Nothing found for '{query}'."
+    lines = [logic.format_memory_line(e) for e in results[:PAGE_SIZE]]
+    description = "\n".join(lines)
+    if len(results) > PAGE_SIZE:
+        description += f"\n\nShowing {PAGE_SIZE} of {len(results)}."
+    return f"Search — {query}", description
+
+
+async def resolve_photo_message(
+    guild: discord.Guild, link_or_id: str | None, fallback: discord.Message | None
+) -> discord.Message | None:
+    """Resolve a photo message from a link/id, or a replied-to message."""
+    if link_or_id:
+        parsed = logic.parse_message_link(link_or_id)
+        if parsed:
+            channel_id, message_id = parsed
+            channel = guild.get_channel(channel_id)
+            if channel is None:
+                try:
+                    channel = await guild.fetch_channel(channel_id)
+                except discord.DiscordException:
+                    return None
+            if isinstance(channel, discord.TextChannel):
+                try:
+                    return await channel.fetch_message(message_id)
+                except discord.DiscordException:
+                    return None
+        message_id = logic.parse_message_link_or_id(link_or_id)
+        if message_id:
+            for channel in guild.text_channels:
+                try:
+                    return await channel.fetch_message(message_id)
+                except discord.DiscordException:
+                    continue
+        return None
+    return fallback
+
+
+def has_photo(message: discord.Message | None) -> bool:
+    if message is None:
+        return False
+    return any(
+        logic.is_image_filename(a.filename, a.content_type)
+        for a in message.attachments
+    )
+
+
+HELP_TEXT = """**Keepsake — what it does**
+
+Post a photo in #memories and it is saved automatically.
+
+/setup — create #memories, #journal, #letters, #love-notes, #future-home and #pets
+/vault list [month] — see one month, e.g. 2026-12
+/vault search <word> — search captions, names and dates
+/journal add <note> [message link] — add a note to a photo
+/journal view [message link] — see the notes on a photo
+/find <word or date> — find a saved photo fast
+/backup — how many photos, notes, letters and love notes are saved
+/export [month] — download that month as a list
+/letter write <text> [photo link] — send a sealed letter
+/letters — list sealed and opened letters
+/datenight add <idea> — enter a date-night idea
+/datenight list — see both people's ideas
+/datenight pick — once you both entered, the bot picks one at random
+/movienight add <title> — enter a movie
+/movienight list — see both people's movies
+/movienight pick — once you both entered, the bot picks one at random
+/movienight rate <1-5> [note] — rate the movie that was picked
+/lovenote add <text> — save a one-line love note
+/lovenote list — see recent love notes
+Post a voice message in #love-notes and it is saved as a love note too.
+/cook add <dish> — enter a dish to cook together
+/cook list — see both people's dishes
+/cook pick — once you both entered, the bot picks one at random
+/cook done [message link] — attach your cooked-it photo to the dish
+/reading start [minutes] [book] — start a reading timer (30 min by default)
+/reading line <text> — share your favourite line when the timer rings
+/reading list — see past reading hours
+/reading cancel — stop a running timer
+/home list — see your future-home board
+/home search <word> — search the future-home board
+Post a photo in #future-home and it is saved there automatically.
+/pets add [message link] [pet name] — save a photo as a pet memory
+/pets list — see your pet photos
+Post a photo in #pets, or react 🐾 to a photo in #memories, to save it too.
+/sunset add [message link] [place] — save your sunset photo for today
+/sunset today — see today's pair, one photo from each of you
+/sunset list — see past sunset days
+/verse add <reference> <line> — share a verse and one line about it, e.g. 2:152
+/verse list — see past verse pairs
+/dua add <text> — write a sealed dua only the other person can open
+/dua list — how many duas you sent and received, without showing the sealed words
+/outfit add [message link] — save your outfit photo for today
+/outfit today — see today's pair, one photo from each of you
+/outfit list — see past outfit days
+/pray set <time> — agree a time to pray together, e.g. 19:30 or 7:30pm
+/pray list — see your agreed prayer times
+/pray cancel [time] — cancel one time, or all of them
+/adhan set <city> <country> [method] — set your city, e.g. Coachella, United States
+/adhan today — both people's prayer times for today, side by side
+/adhan next — the next prayer for each of you
+/adhan methods — the calculation methods, ISNA is the default
+/adhan off — stop the prayer-time pings for you
+/duas list — see the shared dua list
+/duas search <word> — search the shared dua list
+/duas answered <message link> — mark a dua as answered
+Post a dua in #dua-list and it is saved there automatically.
+/names today — the next Name of Allah, one at a time
+/names learn <name> <what it means to you> — share your reflection on today's Name
+/names list — the Names you learned together
+/nikahprep set <goal> — set one deen goal for the next 14 days
+/nikahprep check — see the goal and how many days are left
+/nikahprep done — mark your part done, both of you to complete it
+/nikahprep cancel — cancel the running goal
+/surah challenge <surah> — start memorising a surah together
+/surah progress <verses> — update how many verses you learned
+/surah done — mark it memorised, both of you to complete it
+/surah list — see past surah challenges
+/quran verse 2:152 — one ayah: Arabic, transliteration, translation
+/quran surah 36 — read a surah, five verses at a time
+/quran search <word> — search the Quran, e.g. mercy
+/quran random — a random ayah
+/quran juz 1 — read a juz, five verses at a time
+/quran page 1 — read a Mushaf page, five verses at a time
+/quran audio 2:152 — a listen link for one ayah
+/quran tafsir 2:152 — a short tafsir excerpt for one ayah
+/quran words 2:152 — one ayah, word by word
+/quran info 36 — a surah's background: name, revelation, theme
+/quran daily — today's verse, the same one for both of you
+/quran translation <name> — set the translation, Saheeh International is the default
+/quran translations — the translations the bot can use
+/quran reciter <name> — set the reciter for audio
+/quran reciters — the reciters the bot can use
+/quran bookmark 2:152 — save a verse to return to
+/quran bookmarks — your saved verses
+/quran unbookmark 2:152 — remove a saved verse
+/quran plan — Quran in a Month: one juz a day for 30 days
+
+Prefix versions work too: !setup, !vault, !journal, !find,
+!backup, !export, !letter, !letters, !datenight, !movienight,
+!lovenote, !cook, !reading, !home, !pets, !sunset, !verse, !dua,
+!outfit, !pray, !adhan, !duas, !names, !nikahprep, !surah, !quran, !help.
+
+Only the two of you can open a sealed letter. Letters open
+in a message only you can see."""
+
+
+# ---------------------------------------------------------------- slash: setup / help
+
+@bot.tree.command(name="setup", description="Create the memory channels")
+async def setup_slash(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message(embed=message_embed("Run /setup inside your server, not in DMs."), ephemeral=True)
+        return
+    if not interaction.guild.me.guild_permissions.manage_channels:
+        await interaction.response.send_message(
+            embed=message_embed(
+                "I need the Manage Channels permission to set up. "
+                "Re-invite me with that permission, then run /setup again."
+            ),
+            ephemeral=True,
+        )
+        return
+    await interaction.response.defer(ephemeral=True)
+    try:
+        result = await do_setup(interaction.guild)
+    except discord.Forbidden:
+        await interaction.followup.send(
+            embed=message_embed("I could not create the channels. Check I have Manage Channels."),
+            ephemeral=True,
+        )
+        return
+    channels = result["channels"]
+    created = result["created"]
+    if created:
+        note = "Created " + ", ".join(created) + "."
+    else:
+        note = "Everything was already there, so I reused it."
+    await interaction.followup.send(
+        embed=keepsake_embed(
+            "Keepsake is set up",
+            f"{note}\n\n"
+            f"Post photos in {channels['memories'].mention}\n"
+            f"Notes live in {channels['journal'].mention}\n"
+            f"Letters live in {channels['letters'].mention}\n"
+            f"Love notes live in {channels['lovenotes'].mention}\n"
+            f"Future home lives in {channels['futurehome'].mention}\n"
+            f"Pet photos live in {channels['pets'].mention}\n"
+            f"Shared duas live in {channels['duas'].mention}\n\n"
+            "Try it: post a photo in #memories, then run /vault list.",
+        ),
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="help", description="What Keepsake does, in plain language")
+async def help_slash(interaction: discord.Interaction):
+    await interaction.response.send_message(embed=keepsake_embed("Keepsake", HELP_TEXT), ephemeral=True)
+
+
+# ---------------------------------------------------------------- slash: vault
+
+vault_group = app_commands.Group(name="vault", description="Your saved photos")
+
+
+@vault_group.command(name="list", description="See one month of saved photos")
+@app_commands.describe(month="Month like 2026-12. Leave blank for the latest month.")
+async def vault_list_slash(interaction: discord.Interaction, month: str | None = None):
+    if month is not None and logic.parse_month_input(month) is None:
+        await interaction.response.send_message(embed=message_embed("Use a month like 2026-12."), ephemeral=True)
+        return
+    month = logic.parse_month_input(month) if month else None
+    title, description = vault_list_text(load_memories(), month)
+    await interaction.response.send_message(
+        embed=keepsake_embed(title, description), ephemeral=True
+    )
+
+
+@vault_group.command(name="search", description="Search saved photos by word, name or date")
+@app_commands.describe(query="A word, a name, 2026-12, or 2026-12-02")
+async def vault_search_slash(interaction: discord.Interaction, query: str):
+    title, description = search_text(load_memories(), query)
+    await interaction.response.send_message(
+        embed=keepsake_embed(title, description), ephemeral=True
+    )
+
+
+bot.tree.add_command(vault_group)
+
+
+# ---------------------------------------------------------------- slash: journal
+
+journal_group = app_commands.Group(name="journal", description="Notes on your photos")
+
+
+@journal_group.command(name="add", description="Add a note to a photo")
+@app_commands.describe(
+    note="What you want to remember about this photo",
+    message_link="Message link or id of the photo. Leave blank to use the photo in #memories most recently.",
+)
+async def journal_add_slash(
+    interaction: discord.Interaction, note: str, message_link: str | None = None
+):
+    if interaction.guild is None:
+        await interaction.response.send_message(embed=message_embed("Run this inside your server."), ephemeral=True)
+        return
+    target = None
+    if message_link:
+        target = await resolve_photo_message(interaction.guild, message_link, None)
+        if target is None or not has_photo(target):
+            await interaction.response.send_message(
+                embed=message_embed("I could not find a photo at that link. Copy the message link from the photo itself."),
+                ephemeral=True,
+            )
+            return
+    else:
+        memories = load_memories()
+        if not memories:
+            await interaction.response.send_message(
+                embed=message_embed("No photos saved yet. Post a photo in #memories first, or paste the photo's message link."),
+                ephemeral=True,
+            )
+            return
+        latest = sorted(memories, key=lambda e: e.get("created_at") or "")[-1]
+        target = await resolve_photo_message(
+            interaction.guild, str(latest.get("message_id")), None
+        )
+        if target is None:
+            await interaction.response.send_message(
+                embed=message_embed("I could not open that photo. Paste its message link instead."),
+                ephemeral=True,
+            )
+            return
+    notes = load_journal()
+    entry = logic.make_journal_entry(
+        target.id, interaction.user.id, interaction.user.display_name, note, now_iso()
+    )
+    logic.add_journal(notes, entry)
+    save_journal(notes)
+    await interaction.response.send_message(
+        embed=keepsake_embed("Note saved", f"Saved on the photo from {target.author.display_name}."),
+        ephemeral=True,
+    )
+
+
+@journal_group.command(name="view", description="See the notes on a photo")
+@app_commands.describe(message_link="Message link or id of the photo")
+async def journal_view_slash(
+    interaction: discord.Interaction, message_link: str | None = None
+):
+    if interaction.guild is None:
+        await interaction.response.send_message(embed=message_embed("Run this inside your server."), ephemeral=True)
+        return
+    if not message_link:
+        await interaction.response.send_message(
+            embed=message_embed("Paste the photo's message link. On a phone: hold the photo message, tap Share, then Copy Message Link."),
+            ephemeral=True,
+        )
+        return
+    message_id = logic.parse_message_link_or_id(message_link)
+    if message_id is None:
+        await interaction.response.send_message(embed=message_embed("That does not look like a message link or id."), ephemeral=True)
+        return
+    notes = logic.notes_for_photo(load_journal(), message_id)
+    if not notes:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Journal", "No notes on that photo yet."),
+            ephemeral=True,
+        )
+        return
+    lines = [
+        f"{(n.get('created_at') or '')[:10]} — {n.get('author_name', 'unknown')}: {n.get('note', '')}"
+        for n in notes
+    ]
+    await interaction.response.send_message(
+        embed=keepsake_embed("Journal", "\n".join(lines)), ephemeral=True
+    )
+
+
+bot.tree.add_command(journal_group)
+
+
+# ---------------------------------------------------------------- slash: find / backup / export
+
+@bot.tree.command(name="find", description="Find a saved photo by word, name or date")
+@app_commands.describe(query="A word, a name, 2026-12, or 2026-12-02")
+async def find_slash(interaction: discord.Interaction, query: str):
+    title, description = search_text(load_memories(), query)
+    await interaction.response.send_message(
+        embed=keepsake_embed(title, description), ephemeral=True
+    )
+
+
+@bot.tree.command(name="backup", description="How many photos, notes and letters are saved")
+async def backup_slash(interaction: discord.Interaction):
+    dates = load_dates()
+    movies = load_movies()
+    adhan_settings = load_adhan()
+    stats = logic.backup_stats(
+        load_memories(), load_journal(), load_letters(),
+        love_notes=load_love_notes(),
+        date_history=dates.get("history", []),
+        movie_history=movies.get("history", []),
+        cook_history=load_cook().get("history", []),
+        reading_history=load_reading().get("history", []),
+        future_home=load_future_home(),
+        pets=load_pets(),
+        sunset_days=load_sunsets().get("days", {}),
+        verse_pairs=len(load_verses().get("history", [])),
+        duas=load_duas(),
+        outfit_days=load_outfits().get("days", {}),
+        pray_times=load_pray().get("times", []),
+        adhan_users=len(adhan_settings.get("users", {})),
+        dua_list=load_dua_list(),
+        names_learned=len(load_names().get("learned", [])),
+        nikahprep_done=len([h for h in load_nikahprep().get("history", []) if h.get("completed")]),
+        surah_done=len(load_surah().get("history", [])),
+        quran_bookmarks=len(load_quran().get("bookmarks", [])),
+    )
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            "Backup",
+            f"Photos saved: {stats['photos']} across {stats['months']} months\n"
+            f"Journal notes: {stats['journal_notes']}\n"
+            f"Letters: {stats['letters']} ({stats['letters_sealed']} sealed, "
+            f"{stats['letters_opened']} opened)\n"
+            f"Love notes: {stats['love_notes']}\n"
+            f"Date nights picked: {stats['date_nights_picked']}\n"
+            f"Movies picked: {stats['movies_picked']}\n"
+            f"Dishes picked: {stats['dishes_picked']}\n"
+            f"Reading hours: {stats['reading_sessions']}\n"
+            f"Future-home photos: {stats['future_home_photos']}\n"
+            f"Pet photos: {stats['pet_photos']}\n"
+            f"Sunset days: {stats['sunset_days']}\n"
+            f"Verse pairs: {stats['verse_pairs']}\n"
+            f"Duas: {stats['duas']} ({stats['duas_sealed']} sealed)\n"
+            f"Outfit days: {stats['outfit_days']}\n"
+            f"Pray-together times: {stats['pray_times']}\n"
+            f"Adhan cities set: {stats['adhan_users']}\n"
+            f"Shared duas: {stats['dua_list']} ({stats['dua_list_answered']} answered)\n"
+            f"Names learned: {stats['names_learned']} of 99\n"
+            f"Deen goals completed: {stats['nikahprep_done']}\n"
+            f"Surahs memorised: {stats['surah_done']}\n"
+            f"Quran bookmarks: {stats['quran_bookmarks']}\n\n"
+            "Photos live in Discord and in the bot's saved list. "
+            "Run /export to download a month as a file.",
+        ),
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="export", description="Download one month of photos as a list")
+@app_commands.describe(month="Month like 2026-12. Leave blank for the latest month.")
+async def export_slash(interaction: discord.Interaction, month: str | None = None):
+    if month is not None and logic.parse_month_input(month) is None:
+        await interaction.response.send_message(embed=message_embed("Use a month like 2026-12."), ephemeral=True)
+        return
+    memories = load_memories()
+    month = logic.parse_month_input(month) if month else logic.latest_month(memories)
+    if month is None:
+        await interaction.response.send_message(embed=message_embed("No photos saved yet."), ephemeral=True)
+        return
+    text = logic.export_month_text(memories, month)
+    data = logic.export_month_text(memories, month)
+    entries = [m for m in memories if m.get("month") == month]
+    payload = json.dumps(entries, indent=2, ensure_ascii=False)
+    await interaction.response.send_message(
+        embed=keepsake_embed(f"Export — {month}", f"{len(entries)} photos"),
+        files=[
+            discord.File(io.BytesIO(text.encode("utf-8")), filename=f"keepsake-{month}.txt"),
+            discord.File(io.BytesIO(payload.encode("utf-8")), filename=f"keepsake-{month}.json"),
+        ],
+        ephemeral=True,
+    )
+
+
+# ---------------------------------------------------------------- slash: letters
+
+letter_group = app_commands.Group(name="letter", description="Sealed letters")
+
+
+@letter_group.command(name="write", description="Send a sealed letter only the two of you can open")
+@app_commands.describe(
+    text="What the letter says",
+    photo_link="Optional message link or id of a photo to attach it to",
+)
+async def letter_write_slash(
+    interaction: discord.Interaction, text: str, photo_link: str | None = None
+):
+    if interaction.guild is None:
+        await interaction.response.send_message(embed=message_embed("Run this inside your server."), ephemeral=True)
+        return
+    if len(text.strip()) < 1:
+        await interaction.response.send_message(embed=message_embed("Write something first."), ephemeral=True)
+        return
+    photo_id = None
+    if photo_link:
+        photo_id = logic.parse_message_link_or_id(photo_link)
+        if photo_id is None:
+            await interaction.response.send_message(
+                embed=message_embed("That photo link does not look right. You can leave it blank."),
+                ephemeral=True,
+            )
+            return
+    allowed = human_member_ids(interaction.guild)
+    if interaction.user.id not in allowed:
+        allowed.append(interaction.user.id)
+    letters = load_letters()
+    letter = logic.make_letter(
+        str(uuid.uuid4()), interaction.user.id, interaction.user.display_name,
+        text, photo_id, allowed, now_iso(),
+    )
+    letters.append(letter)
+    save_letters(letters)
+    channel = letters_channel(interaction.guild) or interaction.channel
+    try:
+        await channel.send(embed=letter_sealed_embed(letter), view=LetterView(letter["id"]))
+    except discord.DiscordException:
+        await interaction.response.send_message(
+            embed=message_embed("I saved the letter but could not post it. Check I can send messages here."),
+            ephemeral=True,
+        )
+        return
+    await interaction.response.send_message(
+        embed=keepsake_embed("Letter sealed", "Posted as a sealed letter. Only the two of you can open it."),
+        ephemeral=True,
+    )
+
+
+bot.tree.add_command(letter_group)
+
+
+@bot.tree.command(name="letters", description="List sealed and opened letters")
+async def letters_slash(interaction: discord.Interaction):
+    letters = load_letters()
+    if not letters:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Letters", "No letters yet. Try /letter write."),
+            ephemeral=True,
+        )
+        return
+    letters_sorted = sorted(letters, key=lambda x: x.get("created_at") or "", reverse=True)
+    lines = []
+    for letter in letters_sorted[:PAGE_SIZE]:
+        status = "Sealed" if letter.get("sealed") else "Opened"
+        lines.append(
+            f"{(letter.get('created_at') or '')[:10]} — {letter.get('author_name', 'unknown')} — {status}"
+        )
+    description = "\n".join(lines)
+    if len(letters) > PAGE_SIZE:
+        description += f"\n\nShowing {PAGE_SIZE} of {len(letters)}."
+    await interaction.response.send_message(
+        embed=keepsake_embed("Letters", description), ephemeral=True
+    )
+
+
+# ---------------------------------------------------------------- slash: date night / movie night
+
+def pick_list_text(session: dict, title: str) -> tuple[str, str]:
+    if not logic.pick_entrants(session):
+        return title, "Nothing entered yet. Add one with /datenight add or /movienight add."
+    description = logic.format_pick_entries(session)
+    if logic.pick_ready(session):
+        description += "\n\nYou both entered. Run pick and the bot will choose one at random."
+    else:
+        description += "\n\nWaiting for the other person to enter one."
+    return title, description
+
+
+def waiting_embed(session: dict, kind_label: str) -> discord.Embed:
+    entered = [e.get("user_name", "unknown") for e in logic.pick_entrants(session)]
+    return keepsake_embed(
+        f"{kind_label} — waiting",
+        f"So far: {', '.join(entered)} entered.\n"
+        "The bot only picks once you both entered at least one.",
+    )
+
+
+def pick_result_embed(picked: dict, entrants: list) -> discord.Embed:
+    return keepsake_embed(
+        "Picked",
+        f"{picked.get('choice')}\n\n"
+        f"From {picked.get('user_name', 'unknown')}'s ideas.\n"
+        f"Both of you entered: {', '.join(entrants)}.",
+    )
+
+
+async def pick_handler(
+    interaction: discord.Interaction,
+    session: dict,
+    save,
+    kind_label: str,
+):
+    """Shared both-entered-then-random-pick flow for date and movie night."""
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            embed=message_embed("Run this inside your server."), ephemeral=True
+        )
+        return
+    if not logic.pick_ready(session):
+        await interaction.response.send_message(
+            embed=waiting_embed(session, kind_label), ephemeral=True
+        )
+        return
+    picked = logic.random_pick(session)
+    if picked is None:
+        await interaction.response.send_message(
+            embed=waiting_embed(session, kind_label), ephemeral=True
+        )
+        return
+    entrants = [e.get("user_name", "unknown") for e in logic.pick_entrants(session)]
+    logic.record_pick(session, picked, now_iso())
+    save(session)
+    # Public, so both of you see the winner.
+    await interaction.response.send_message(embed=pick_result_embed(picked, entrants))
+
+
+datenight_group = app_commands.Group(name="datenight", description="Pick a date night together")
+
+
+@datenight_group.command(name="add", description="Enter a date-night idea")
+@app_commands.describe(idea="One idea, e.g. picnic, cook together, stargazing")
+async def datenight_add_slash(interaction: discord.Interaction, idea: str):
+    session = load_dates()
+    if not logic.add_pick_entry(session, interaction.user.id, interaction.user.display_name, idea, now_iso()):
+        await interaction.response.send_message(
+            embed=message_embed("That idea is already in, or it was empty. Try a different one."),
+            ephemeral=True,
+        )
+        return
+    save_dates(session)
+    await interaction.response.send_message(
+        embed=keepsake_embed("Date night", f"Added: {idea.strip()}"),
+        ephemeral=True,
+    )
+
+
+@datenight_group.command(name="list", description="See both people's date-night ideas")
+async def datenight_list_slash(interaction: discord.Interaction):
+    title, description = pick_list_text(load_dates(), "Date night")
+    await interaction.response.send_message(
+        embed=keepsake_embed(title, description), ephemeral=True
+    )
+
+
+@datenight_group.command(name="pick", description="Pick one at random — only once you both entered")
+async def datenight_pick_slash(interaction: discord.Interaction):
+    await pick_handler(interaction, load_dates(), save_dates, "Date night")
+
+
+bot.tree.add_command(datenight_group)
+
+
+movienight_group = app_commands.Group(name="movienight", description="Pick a movie together")
+
+
+@movienight_group.command(name="add", description="Enter a movie title")
+@app_commands.describe(title="One movie title")
+async def movienight_add_slash(interaction: discord.Interaction, title: str):
+    session = load_movies()
+    if not logic.add_pick_entry(session, interaction.user.id, interaction.user.display_name, title, now_iso()):
+        await interaction.response.send_message(
+            embed=message_embed("That movie is already in, or it was empty. Try a different one."),
+            ephemeral=True,
+        )
+        return
+    save_movies(session)
+    await interaction.response.send_message(
+        embed=keepsake_embed("Movie night", f"Added: {title.strip()}"),
+        ephemeral=True,
+    )
+
+
+@movienight_group.command(name="list", description="See both people's movies")
+async def movienight_list_slash(interaction: discord.Interaction):
+    title, description = pick_list_text(load_movies(), "Movie night")
+    await interaction.response.send_message(
+        embed=keepsake_embed(title, description), ephemeral=True
+    )
+
+
+@movienight_group.command(name="pick", description="Pick one at random — only once you both entered")
+async def movienight_pick_slash(interaction: discord.Interaction):
+    await pick_handler(interaction, load_movies(), save_movies, "Movie night")
+
+
+@movienight_group.command(name="rate", description="Rate the movie that was picked, 1-5")
+@app_commands.describe(rating="1 to 5", note="Optional short note about it")
+async def movienight_rate_slash(interaction: discord.Interaction, rating: int, note: str | None = None):
+    if rating < 1 or rating > 5:
+        await interaction.response.send_message(
+            embed=message_embed("Rate it 1 to 5."), ephemeral=True
+        )
+        return
+    session = load_movies()
+    if not logic.add_movie_rating(
+        session, interaction.user.id, interaction.user.display_name, rating, note, now_iso()
+    ):
+        await interaction.response.send_message(
+            embed=message_embed("No movie picked yet. Run /movienight pick first."),
+            ephemeral=True,
+        )
+        return
+    save_movies(session)
+    picked = session["history"][-1]["choice"]
+    await interaction.response.send_message(
+        embed=keepsake_embed("Movie night", f"Rated {picked}: {rating}/5"),
+        ephemeral=True,
+    )
+
+
+bot.tree.add_command(movienight_group)
+
+
+# ---------------------------------------------------------------- slash: love notes
+
+LOVENOTE_MAX = 280
+
+
+def lovenote_list_text(notes: list) -> tuple[str, str]:
+    if not notes:
+        return "Love notes", "No love notes yet. Try /lovenote add, or post a voice message in #love-notes."
+    recent = sorted(notes, key=lambda n: n.get("created_at") or "", reverse=True)
+    lines = [logic.format_love_note_line(n) for n in recent[:PAGE_SIZE]]
+    description = "\n".join(lines)
+    if len(notes) > PAGE_SIZE:
+        description += f"\n\nShowing {PAGE_SIZE} of {len(notes)}."
+    return "Love notes", description
+
+
+lovenote_group = app_commands.Group(name="lovenote", description="One-line love notes, text or voice")
+
+
+@lovenote_group.command(name="add", description="Save a one-line love note")
+@app_commands.describe(text="One short line")
+async def lovenote_add_slash(interaction: discord.Interaction, text: str):
+    if len(text.strip()) > LOVENOTE_MAX:
+        await interaction.response.send_message(
+            embed=message_embed(f"Keep it to one short line — under {LOVENOTE_MAX} characters."),
+            ephemeral=True,
+        )
+        return
+    notes = load_love_notes()
+    entry = logic.make_love_note_text(
+        interaction.user.id, interaction.user.display_name, text, now_iso()
+    )
+    if not logic.add_love_note(notes, entry):
+        await interaction.response.send_message(
+            embed=message_embed("Write a line first."), ephemeral=True
+        )
+        return
+    save_love_notes(notes)
+    await interaction.response.send_message(
+        embed=keepsake_embed("Love note saved", text.strip()), ephemeral=True
+    )
+
+
+@lovenote_group.command(name="list", description="See recent love notes")
+async def lovenote_list_slash(interaction: discord.Interaction):
+    title, description = lovenote_list_text(load_love_notes())
+    await interaction.response.send_message(
+        embed=keepsake_embed(title, description), ephemeral=True
+    )
+
+
+bot.tree.add_command(lovenote_group)
+
+
+# ---------------------------------------------------------------- slash: cook / reading / home / pets / sunset
+
+async def resolve_photo_for_command(
+    interaction: discord.Interaction, link_or_id: str | None
+) -> tuple[discord.Message | None, str | None]:
+    """Resolve a photo message from a link/id, or the latest saved photo.
+
+    Returns (message, error). The message is None when no photo
+    could be found.
+    """
+    if interaction.guild is None:
+        return None, "Run this inside your server."
+    target = None
+    if link_or_id:
+        target = await resolve_photo_message(interaction.guild, link_or_id, None)
+        if target is None or not has_photo(target):
+            return None, "I could not find a photo at that link. Copy the message link from the photo itself."
+    else:
+        memories = load_memories()
+        if not memories:
+            return None, "No photos saved yet. Post a photo in #memories first, or paste the photo's message link."
+        latest = sorted(memories, key=lambda e: e.get("created_at") or "")[-1]
+        target = await resolve_photo_message(interaction.guild, str(latest.get("message_id")), None)
+        if target is None or not has_photo(target):
+            return None, "I could not open that photo. Paste its message link instead."
+    return target, None
+
+
+def first_photo_url(message: discord.Message) -> str | None:
+    for attachment in message.attachments:
+        if logic.is_image_filename(attachment.filename, attachment.content_type):
+            return attachment.url
+    return None
+
+
+cook_group = app_commands.Group(name="cook", description="Cook a dish together")
+
+
+@cook_group.command(name="add", description="Enter a dish to cook together")
+@app_commands.describe(dish="One dish or recipe, e.g. pasta, tacos")
+async def cook_add_slash(interaction: discord.Interaction, dish: str):
+    session = load_cook()
+    if not logic.add_pick_entry(session, interaction.user.id, interaction.user.display_name, dish, now_iso()):
+        await interaction.response.send_message(
+            embed=message_embed("That dish is already in, or it was empty. Try a different one."),
+            ephemeral=True,
+        )
+        return
+    save_cook(session)
+    await interaction.response.send_message(
+        embed=keepsake_embed("Cook together", f"Added: {dish.strip()}"),
+        ephemeral=True,
+    )
+
+
+@cook_group.command(name="list", description="See both people's dishes")
+async def cook_list_slash(interaction: discord.Interaction):
+    title, description = pick_list_text(load_cook(), "Cook together")
+    await interaction.response.send_message(
+        embed=keepsake_embed(title, description), ephemeral=True
+    )
+
+
+@cook_group.command(name="pick", description="Pick a dish at random — only once you both entered")
+async def cook_pick_slash(interaction: discord.Interaction):
+    await pick_handler(interaction, load_cook(), save_cook, "Cook together")
+
+
+@cook_group.command(name="done", description="Attach your cooked-it photo to the picked dish")
+@app_commands.describe(message_link="Message link or id of your photo. Leave blank for the latest saved photo.")
+async def cook_done_slash(interaction: discord.Interaction, message_link: str | None = None):
+    target, error = await resolve_photo_for_command(interaction, message_link)
+    if target is None:
+        await interaction.response.send_message(
+            embed=message_embed(error or "I could not find that photo."), ephemeral=True
+        )
+        return
+    session = load_cook()
+    url = first_photo_url(target)
+    if not logic.attach_cook_photo(
+        session, interaction.user.id, interaction.user.display_name,
+        url or "", target.id,
+        f"https://discord.com/channels/{interaction.guild.id}/{target.channel.id}/{target.id}",
+        now_iso(),
+    ):
+        await interaction.response.send_message(
+            embed=message_embed("No dish picked yet. Run /cook pick first."),
+            ephemeral=True,
+        )
+        return
+    save_cook(session)
+    dish = session["history"][-1]["choice"]
+    await interaction.response.send_message(
+        embed=keepsake_embed("Cook together", f"Your photo is saved on {dish}."),
+        ephemeral=True,
+    )
+
+
+bot.tree.add_command(cook_group)
+
+
+reading_group = app_commands.Group(name="reading", description="Reading hour")
+
+
+@reading_group.command(name="start", description="Start a reading timer")
+@app_commands.describe(
+    minutes="How long to read, in minutes. Default 30.",
+    book="What you are reading, if you want to save it.",
+)
+async def reading_start_slash(
+    interaction: discord.Interaction, minutes: int = 30, book: str | None = None
+):
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            embed=message_embed("Run this inside your server."), ephemeral=True
+        )
+        return
+    state = load_reading()
+    now = datetime.now(timezone.utc)
+    ends = now + timedelta(minutes=minutes)
+    ok, error = logic.start_reading(
+        state, interaction.user.id, interaction.user.display_name, minutes, book,
+        interaction.channel_id, interaction.guild.id,
+        now.isoformat(), ends.isoformat(),
+    )
+    if not ok:
+        await interaction.response.send_message(
+            embed=message_embed(error), ephemeral=True
+        )
+        return
+    save_reading(state)
+    start_reading_task((ends - now).total_seconds())
+    book_text = f" — {book.strip()}" if book and book.strip() else ""
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            "Reading hour started",
+            f"{minutes} minutes{book_text}.\n\n"
+            "I will ping you both when the time is up. "
+            "Then share your favourite line.",
+        )
+    )
+
+
+@reading_group.command(name="line", description="Share your favourite line when the timer rings")
+@app_commands.describe(line="One line from what you just read")
+async def reading_line_slash(interaction: discord.Interaction, line: str):
+    state = load_reading()
+    status, completed = logic.add_reading_line(
+        state, interaction.user.id, interaction.user.display_name, line, now_iso()
+    )
+    if status == "not_collecting":
+        await interaction.response.send_message(
+            embed=message_embed("The timer has not rung yet. Wait for the ping, then share your line."),
+            ephemeral=True,
+        )
+        return
+    if status == "empty":
+        await interaction.response.send_message(
+            embed=message_embed("Write a line first."), ephemeral=True
+        )
+        return
+    if status == "already":
+        await interaction.response.send_message(
+            embed=message_embed("You already shared your line for this reading hour."),
+            ephemeral=True,
+        )
+        return
+    save_reading(state)
+    await interaction.response.send_message(
+        embed=keepsake_embed("Line saved", "Saved. Waiting for the other person's line."),
+        ephemeral=True,
+    )
+    if completed is not None and isinstance(interaction.channel, discord.TextChannel):
+        try:
+            await interaction.channel.send(
+                embed=keepsake_embed("Reading hour", logic.format_reading_entry(completed))
+            )
+        except discord.DiscordException:
+            pass
+
+
+@reading_group.command(name="list", description="See past reading hours")
+async def reading_list_slash(interaction: discord.Interaction):
+    history = load_reading().get("history", [])
+    if not history:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Reading hour", "No reading hours saved yet. Try /reading start."),
+            ephemeral=True,
+        )
+        return
+    entries = sorted(history, key=lambda e: e.get("started_at") or "", reverse=True)
+    text = "\n\n".join(logic.format_reading_entry(e) for e in entries[:PAGE_SIZE])
+    if len(history) > PAGE_SIZE:
+        text += f"\n\nShowing {PAGE_SIZE} of {len(history)}."
+    await interaction.response.send_message(
+        embed=keepsake_embed("Reading hour", text), ephemeral=True
+    )
+
+
+@reading_group.command(name="cancel", description="Stop a running reading timer")
+async def reading_cancel_slash(interaction: discord.Interaction):
+    state = load_reading()
+    if not logic.cancel_reading(state):
+        await interaction.response.send_message(
+            embed=message_embed("No reading hour is running."),
+            ephemeral=True,
+        )
+        return
+    cancel_reading_task()
+    save_reading(state)
+    await interaction.response.send_message(
+        embed=keepsake_embed("Reading hour", "Cancelled."),
+        ephemeral=True,
+    )
+
+
+bot.tree.add_command(reading_group)
+
+
+home_group = app_commands.Group(name="home", description="Your future-home board")
+
+
+@home_group.command(name="list", description="See your future-home board")
+async def home_list_slash(interaction: discord.Interaction):
+    photos = load_future_home()
+    if not photos:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Future home", "Nothing on the board yet. Post a photo in #future-home."),
+            ephemeral=True,
+        )
+        return
+    entries = sorted(photos, key=lambda e: e.get("created_at") or "", reverse=True)
+    lines = [logic.format_memory_line(e) for e in entries[:PAGE_SIZE]]
+    description = "\n".join(lines)
+    if len(entries) > PAGE_SIZE:
+        description += f"\n\nShowing {PAGE_SIZE} of {len(entries)}."
+    await interaction.response.send_message(
+        embed=keepsake_embed("Future home", description), ephemeral=True
+    )
+
+
+@home_group.command(name="search", description="Search the future-home board")
+@app_commands.describe(query="A word, a name, or a date")
+async def home_search_slash(interaction: discord.Interaction, query: str):
+    results = logic.search_memories(load_future_home(), query)
+    if not results:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Future home", f"Nothing found for '{query}'."),
+            ephemeral=True,
+        )
+        return
+    lines = [logic.format_memory_line(e) for e in results[:PAGE_SIZE]]
+    description = "\n".join(lines)
+    if len(results) > PAGE_SIZE:
+        description += f"\n\nShowing {PAGE_SIZE} of {len(results)}."
+    await interaction.response.send_message(
+        embed=keepsake_embed(f"Future home — {query}", description), ephemeral=True
+    )
+
+
+bot.tree.add_command(home_group)
+
+
+pets_group = app_commands.Group(name="pets", description="Pet photos")
+
+
+@pets_group.command(name="add", description="Save a photo as a pet memory")
+@app_commands.describe(
+    message_link="Message link or id of the photo. Leave blank for the latest saved photo.",
+    pet_name="Your pet's name, if you want to save it.",
+)
+async def pets_add_slash(
+    interaction: discord.Interaction, message_link: str | None = None, pet_name: str | None = None
+):
+    target, error = await resolve_photo_for_command(interaction, message_link)
+    if target is None:
+        await interaction.response.send_message(
+            embed=message_embed(error or "I could not find that photo."), ephemeral=True
+        )
+        return
+    pets = load_pets()
+    entry = logic.make_pet_entry(
+        logic.make_memory_entry(
+            author_id=target.author.id,
+            author_name=target.author.display_name,
+            caption=target.content or "",
+            attachment_url=first_photo_url(target) or "",
+            message_id=target.id,
+            channel_id=target.channel.id,
+            guild_id=interaction.guild.id,
+            created_iso=target.created_at.isoformat(),
+        ),
+        pet_name,
+    )
+    if not logic.add_memory(pets, entry):
+        await interaction.response.send_message(
+            embed=message_embed("That photo is already saved as a pet memory."),
+            ephemeral=True,
+        )
+        return
+    save_pets(pets)
+    name = f" — {pet_name.strip()}" if pet_name and pet_name.strip() else ""
+    await interaction.response.send_message(
+        embed=keepsake_embed("Pet memory saved", f"Saved{name}."),
+        ephemeral=True,
+    )
+
+
+@pets_group.command(name="list", description="See your pet photos")
+async def pets_list_slash(interaction: discord.Interaction):
+    pets = load_pets()
+    if not pets:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Pets", "No pet photos yet. Post one in #pets, or react 🐾 to a photo in #memories."),
+            ephemeral=True,
+        )
+        return
+    entries = sorted(pets, key=lambda e: e.get("created_at") or "", reverse=True)
+    lines = [logic.format_pet_line(e) for e in entries[:PAGE_SIZE]]
+    description = "\n".join(lines)
+    if len(entries) > PAGE_SIZE:
+        description += f"\n\nShowing {PAGE_SIZE} of {len(entries)}."
+    await interaction.response.send_message(
+        embed=keepsake_embed("Pets", description), ephemeral=True
+    )
+
+
+bot.tree.add_command(pets_group)
+
+
+sunset_group = app_commands.Group(name="sunset", description="One sunset photo each, per day")
+
+
+@sunset_group.command(name="add", description="Save your sunset photo for today")
+@app_commands.describe(
+    message_link="Message link or id of your sunset photo. Leave blank for the latest saved photo.",
+    place="Where you watched it from, if you want to save it.",
+)
+async def sunset_add_slash(
+    interaction: discord.Interaction, message_link: str | None = None, place: str | None = None
+):
+    target, error = await resolve_photo_for_command(interaction, message_link)
+    if target is None:
+        await interaction.response.send_message(
+            embed=message_embed(error or "I could not find that photo."), ephemeral=True
+        )
+        return
+    store = load_sunsets()
+    day = target.created_at.date().isoformat()
+    result = logic.add_sunset(
+        store, interaction.user.id, interaction.user.display_name,
+        first_photo_url(target) or "", target.id,
+        f"https://discord.com/channels/{interaction.guild.id}/{target.channel.id}/{target.id}",
+        place, day, now_iso(),
+    )
+    save_sunsets(store)
+    text = "Saved your sunset for today." if result == "added" else "Updated your sunset for today."
+    if not logic.sunset_day_complete(store["days"][day]):
+        text += " Waiting for the other person's sunset."
+    await interaction.response.send_message(
+        embed=keepsake_embed("Sunset for two", text), ephemeral=True
+    )
+
+
+@sunset_group.command(name="today", description="See today's sunset pair")
+async def sunset_today_slash(interaction: discord.Interaction):
+    store = load_sunsets()
+    day = store["days"].get(datetime.now(timezone.utc).date().isoformat())
+    if not day:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Sunset for two", "No sunsets today yet. Add one with /sunset add."),
+            ephemeral=True,
+        )
+        return
+    await interaction.response.send_message(
+        embed=keepsake_embed("Sunset for two", logic.format_sunset_day(day)), ephemeral=True
+    )
+
+
+@sunset_group.command(name="list", description="See past sunset days")
+async def sunset_list_slash(interaction: discord.Interaction):
+    store = load_sunsets()
+    days = sorted(store.get("days", {}).values(), key=lambda d: d.get("date") or "", reverse=True)
+    if not days:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Sunset for two", "No sunsets saved yet. Add one with /sunset add."),
+            ephemeral=True,
+        )
+        return
+    text = "\n\n".join(logic.format_sunset_day(d) for d in days[:PAGE_SIZE])
+    if len(days) > PAGE_SIZE:
+        text += f"\n\nShowing {PAGE_SIZE} of {len(days)}."
+    await interaction.response.send_message(
+        embed=keepsake_embed("Sunset for two", text), ephemeral=True
+    )
+
+
+bot.tree.add_command(sunset_group)
+
+
+# ---------------------------------------------------------------- slash: verse / dua / outfit / pray / adhan
+
+verse_group = app_commands.Group(name="verse", description="Share a favourite verse together")
+
+
+@verse_group.command(name="add", description="Share a verse and one line about it")
+@app_commands.describe(
+    reference="Surah and ayah, e.g. 2:152",
+    line="One line about what it means to you",
+)
+async def verse_add_slash(interaction: discord.Interaction, reference: str, line: str):
+    state = load_verses()
+    status, completed = logic.add_verse_entry(
+        state, interaction.user.id, interaction.user.display_name, reference, line, now_iso()
+    )
+    if status == "empty":
+        await interaction.response.send_message(
+            embed=message_embed("Use a reference like 2:152, and write one line about it."),
+            ephemeral=True,
+        )
+        return
+    if status == "already":
+        await interaction.response.send_message(
+            embed=message_embed("You already shared yours for this round. Waiting for the other person."),
+            ephemeral=True,
+        )
+        return
+    save_verses(state)
+    if completed is None:
+        ref = logic.parse_verse_reference(reference) or reference
+        await interaction.response.send_message(
+            embed=keepsake_embed(
+                "Verse saved",
+                f"Saved. Waiting for the other person's verse.\n\nRead it: /quran verse {ref}",
+            ),
+            ephemeral=True,
+        )
+        return
+    refs = " · ".join(
+        f"/quran verse {item.get('reference', '')}" for item in completed.get("entries", [])
+    )
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            "Favourite verse",
+            logic.format_verse_entry(completed) + (f"\n\nRead them: {refs}" if refs else ""),
+        )
+    )
+
+
+@verse_group.command(name="list", description="See past verse pairs")
+async def verse_list_slash(interaction: discord.Interaction):
+    state = load_verses()
+    history = state.get("history", [])
+    pending = (state.get("pending") or {}).get("entries", {})
+    if not history and not pending:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Favourite verse", "No verses yet. Try /verse add."),
+            ephemeral=True,
+        )
+        return
+    parts = []
+    entries = sorted(history, key=lambda e: e.get("date") or "", reverse=True)
+    parts.extend(logic.format_verse_entry(e) for e in entries[:PAGE_SIZE])
+    if pending:
+        names = ", ".join(v.get("user_name", "unknown") for v in pending.values())
+        parts.append(f"Waiting for the other person — so far: {names}.")
+    await interaction.response.send_message(
+        embed=keepsake_embed("Favourite verse", "\n\n".join(parts)), ephemeral=True
+    )
+
+
+bot.tree.add_command(verse_group)
+
+
+dua_group = app_commands.Group(name="dua", description="A sealed dua for the other person")
+
+
+@dua_group.command(name="add", description="Write a dua only the other person can open")
+@app_commands.describe(text="A short dua for the other person")
+async def dua_add_slash(interaction: discord.Interaction, text: str):
+    if interaction.guild is None:
+        await interaction.response.send_message(embed=message_embed("Run this inside your server."), ephemeral=True)
+        return
+    if not text.strip():
+        await interaction.response.send_message(embed=message_embed("Write the dua first."), ephemeral=True)
+        return
+    allowed = human_member_ids(interaction.guild)
+    if interaction.user.id not in allowed:
+        allowed.append(interaction.user.id)
+    duas = load_duas()
+    dua = logic.make_dua(
+        str(uuid.uuid4()), interaction.user.id, interaction.user.display_name,
+        text, allowed, now_iso(),
+    )
+    duas.append(dua)
+    save_duas(duas)
+    channel = letters_channel(interaction.guild) or interaction.channel
+    try:
+        await channel.send(embed=dua_sealed_embed(dua), view=DuaView(dua["id"]))
+    except discord.DiscordException:
+        await interaction.response.send_message(
+            embed=message_embed("I saved the dua but could not post it. Check I can send messages here."),
+            ephemeral=True,
+        )
+        return
+    await interaction.response.send_message(
+        embed=keepsake_embed("Dua sealed", "Posted as a sealed dua. Only the person it was written for can open it."),
+        ephemeral=True,
+    )
+
+
+@dua_group.command(name="list", description="How many duas you sent and received")
+async def dua_list_slash(interaction: discord.Interaction):
+    duas = load_duas()
+    counts = logic.dua_counts(duas, interaction.user.id)
+    mine = [d for d in duas if int(d.get("author_id", -1)) == interaction.user.id]
+    received = [
+        d for d in duas
+        if int(d.get("author_id", -1)) != interaction.user.id
+        and interaction.user.id in [int(i) for i in d.get("allowed_ids", [])]
+    ]
+    lines = [
+        f"Sent: {counts['sent']} — Received: {counts['received']} "
+        f"({counts['received_sealed']} still sealed)"
+    ]
+    for dua in sorted(received, key=lambda x: x.get("created_at") or "", reverse=True)[:PAGE_SIZE]:
+        status = "Sealed" if dua.get("sealed") else "Opened"
+        lines.append(
+            f"{(dua.get('created_at') or '')[:10]} — from {dua.get('author_name', 'unknown')} — {status}"
+        )
+    for dua in sorted(mine, key=lambda x: x.get("created_at") or "", reverse=True)[:PAGE_SIZE]:
+        status = "Sealed" if dua.get("sealed") else "Opened"
+        lines.append(
+            f"{(dua.get('created_at') or '')[:10]} — you wrote one — {status}"
+        )
+    if not duas:
+        lines.append("No duas yet. Try /dua add.")
+    await interaction.response.send_message(
+        embed=keepsake_embed("Duas", "\n".join(lines)), ephemeral=True
+    )
+
+
+bot.tree.add_command(dua_group)
+
+
+outfit_group = app_commands.Group(name="outfit", description="Matching outfits, one photo each per day")
+
+
+@outfit_group.command(name="add", description="Save your outfit photo for today")
+@app_commands.describe(message_link="Message link or id of your outfit photo. Leave blank for the latest saved photo.")
+async def outfit_add_slash(interaction: discord.Interaction, message_link: str | None = None):
+    target, error = await resolve_photo_for_command(interaction, message_link)
+    if target is None:
+        await interaction.response.send_message(
+            embed=message_embed(error or "I could not find that photo."), ephemeral=True
+        )
+        return
+    store = load_outfits()
+    day = target.created_at.date().isoformat()
+    result = logic.add_outfit(
+        store, interaction.user.id, interaction.user.display_name,
+        first_photo_url(target) or "", target.id,
+        f"https://discord.com/channels/{interaction.guild.id}/{target.channel.id}/{target.id}",
+        day, now_iso(),
+    )
+    save_outfits(store)
+    text = "Saved your outfit for today." if result == "added" else "Updated your outfit for today."
+    if not logic.outfit_day_complete(store["days"][day]):
+        text += " Waiting for the other person's outfit."
+    await interaction.response.send_message(
+        embed=keepsake_embed("Matching outfits", text), ephemeral=True
+    )
+
+
+@outfit_group.command(name="today", description="See today's outfit pair")
+async def outfit_today_slash(interaction: discord.Interaction):
+    store = load_outfits()
+    day = store["days"].get(datetime.now(timezone.utc).date().isoformat())
+    if not day:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Matching outfits", "No outfits today yet. Add one with /outfit add."),
+            ephemeral=True,
+        )
+        return
+    await interaction.response.send_message(
+        embed=keepsake_embed("Matching outfits", logic.format_outfit_day(day)), ephemeral=True
+    )
+
+
+@outfit_group.command(name="list", description="See past outfit days")
+async def outfit_list_slash(interaction: discord.Interaction):
+    store = load_outfits()
+    days = sorted(store.get("days", {}).values(), key=lambda d: d.get("date") or "", reverse=True)
+    if not days:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Matching outfits", "No outfits saved yet. Add one with /outfit add."),
+            ephemeral=True,
+        )
+        return
+    text = "\n\n".join(logic.format_outfit_day(d) for d in days[:PAGE_SIZE])
+    if len(days) > PAGE_SIZE:
+        text += f"\n\nShowing {PAGE_SIZE} of {len(days)}."
+    await interaction.response.send_message(
+        embed=keepsake_embed("Matching outfits", text), ephemeral=True
+    )
+
+
+bot.tree.add_command(outfit_group)
+
+
+pray_group = app_commands.Group(name="pray", description="Agree a time to pray together")
+
+
+@pray_group.command(name="set", description="Agree a time to pray together")
+@app_commands.describe(time="A time like 19:30, 7:30pm, or 7pm")
+async def pray_set_slash(interaction: discord.Interaction, time: str):
+    if interaction.guild is None:
+        await interaction.response.send_message(embed=message_embed("Run this inside your server."), ephemeral=True)
+        return
+    parsed = logic.parse_pray_time(time)
+    if parsed is None:
+        await interaction.response.send_message(
+            embed=message_embed("Use a time like 19:30, 7:30pm, or 7pm."),
+            ephemeral=True,
+        )
+        return
+    adhan = logic.adhan_user(load_adhan(), interaction.user.id)
+    tz_name = (adhan or {}).get("tz") or "UTC"
+    tz_note = f" ({tz_name})" if tz_name != "UTC" else " (UTC — set your city with /adhan set so it uses your time)"
+    store = load_pray()
+    if not logic.add_pray_time(
+        store, interaction.user.id, interaction.user.display_name, parsed, tz_name,
+        interaction.guild.id, interaction.channel_id, now_iso(),
+    ):
+        await interaction.response.send_message(
+            embed=message_embed(f"{parsed} is already set. See them with /pray list."),
+            ephemeral=True,
+        )
+        return
+    save_pray(store)
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            "Pray together",
+            f"I will ping you both at {parsed}{tz_note}.",
+        ),
+        ephemeral=True,
+    )
+
+
+@pray_group.command(name="list", description="See your agreed prayer times")
+async def pray_list_slash(interaction: discord.Interaction):
+    times = load_pray().get("times", [])
+    if not times:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Pray together", "No agreed times yet. Try /pray set 19:30."),
+            ephemeral=True,
+        )
+        return
+    lines = [
+        f"{t.get('time')} ({t.get('tz', 'UTC')}) — set by {t.get('set_by_name', 'unknown')}"
+        for t in sorted(times, key=lambda x: x.get("time") or "")
+    ]
+    await interaction.response.send_message(
+        embed=keepsake_embed("Pray together", "\n".join(lines)), ephemeral=True
+    )
+
+
+@pray_group.command(name="cancel", description="Cancel one agreed time, or all of them")
+@app_commands.describe(time="A time like 19:30. Leave blank to cancel all of them.")
+async def pray_cancel_slash(interaction: discord.Interaction, time: str | None = None):
+    store = load_pray()
+    if time is None:
+        removed = logic.cancel_pray_time(store)
+        if not removed:
+            await interaction.response.send_message(
+                embed=message_embed("No agreed times to cancel."), ephemeral=True
+            )
+            return
+        save_pray(store)
+        await interaction.response.send_message(
+            embed=keepsake_embed("Pray together", f"Cancelled {removed} agreed time(s)."),
+            ephemeral=True,
+        )
+        return
+    parsed = logic.parse_pray_time(time)
+    if parsed is None:
+        await interaction.response.send_message(
+            embed=message_embed("Use a time like 19:30, 7:30pm, or 7pm."),
+            ephemeral=True,
+        )
+        return
+    removed = logic.cancel_pray_time(store, parsed)
+    if not removed:
+        await interaction.response.send_message(
+            embed=message_embed(f"{parsed} was not set."), ephemeral=True
+        )
+        return
+    save_pray(store)
+    await interaction.response.send_message(
+        embed=keepsake_embed("Pray together", f"Cancelled {parsed}."),
+        ephemeral=True,
+    )
+
+
+bot.tree.add_command(pray_group)
+
+
+adhan_group = app_commands.Group(name="adhan", description="Prayer-time pings in your own city")
+
+
+@adhan_group.command(name="set", description="Set your city so prayer times are right for you")
+@app_commands.describe(
+    city="Your city, e.g. Coachella",
+    country="Your country, e.g. United States",
+    method="Calculation method number. Leave blank for ISNA (2). See /adhan methods.",
+)
+async def adhan_set_slash(
+    interaction: discord.Interaction, city: str, country: str, method: int = logic.ADHAN_DEFAULT_METHOD
+):
+    if interaction.guild is None:
+        await interaction.response.send_message(embed=message_embed("Run this inside your server."), ephemeral=True)
+        return
+    if method not in logic.ADHAN_METHODS:
+        await interaction.response.send_message(
+            embed=message_embed("That method is not on the list. See /adhan methods — ISNA is 2."),
+            ephemeral=True,
+        )
+        return
+    settings = load_adhan()
+    user = logic.set_adhan_user(
+        settings, interaction.user.id, interaction.user.display_name,
+        city, country, method, interaction.guild.id, interaction.channel_id, now_iso(),
+    )
+    if user is None:
+        await interaction.response.send_message(
+            embed=message_embed("Give me a city and a country, e.g. /adhan set Coachella United States."),
+            ephemeral=True,
+        )
+        return
+    save_adhan(settings)
+    await interaction.response.defer(ephemeral=True)
+    entry = await ensure_adhan_cache(settings, user)
+    method_name = logic.ADHAN_METHODS[method]
+    if entry is None:
+        await interaction.followup.send(
+            embed=keepsake_embed(
+                "Adhan set",
+                f"Saved: {city.strip()}, {country.strip()} — {method_name}.\n\n"
+                "I could not fetch today's prayer times yet. I will try again in a minute.",
+            ),
+            ephemeral=True,
+        )
+        return
+    await interaction.followup.send(
+        embed=keepsake_embed(
+            "Adhan set",
+            f"Saved: {city.strip()}, {country.strip()} — {method_name}.\n\n"
+            "I will ping you here at prayer time.\n\n"
+            + logic.format_adhan_day(user, entry["timings"]),
+        ),
+        ephemeral=True,
+    )
+
+
+@adhan_group.command(name="today", description="Both people's prayer times for today")
+async def adhan_today_slash(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message(embed=message_embed("Run this inside your server."), ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    text = await adhan_day_text(interaction.guild)
+    await interaction.followup.send(embed=keepsake_embed("Prayer times — today", text), ephemeral=True)
+
+
+@adhan_group.command(name="next", description="The next prayer for each of you")
+async def adhan_next_slash(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message(embed=message_embed("Run this inside your server."), ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    text = await adhan_next_text(interaction.guild)
+    await interaction.followup.send(embed=keepsake_embed("Next prayer", text), ephemeral=True)
+
+
+@adhan_group.command(name="methods", description="The prayer-time calculation methods")
+async def adhan_methods_slash(interaction: discord.Interaction):
+    lines = [
+        f"{num} — {name}"
+        for num, name in sorted(logic.ADHAN_METHODS.items())
+    ]
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            "Adhan methods",
+            "ISNA (2) is the default — it fits the US.\n\n" + "\n".join(lines),
+        ),
+        ephemeral=True,
+    )
+
+
+@adhan_group.command(name="off", description="Stop the prayer-time pings for you")
+async def adhan_off_slash(interaction: discord.Interaction):
+    settings = load_adhan()
+    user = logic.adhan_user(settings, interaction.user.id)
+    if user is None or not user.get("enabled"):
+        await interaction.response.send_message(
+            embed=message_embed("You do not have Adhan pings on. Set a city with /adhan set first."),
+            ephemeral=True,
+        )
+        return
+    user["enabled"] = False
+    save_adhan(settings)
+    await interaction.response.send_message(
+        embed=keepsake_embed("Adhan off", "No more prayer-time pings for you. Run /adhan set again to turn them back on."),
+        ephemeral=True,
+    )
+
+
+bot.tree.add_command(adhan_group)
+
+
+# ---------------------------------------------------------------- slash: duas / names / nikahprep / surah
+
+duas_group = app_commands.Group(name="duas", description="Your shared dua list")
+
+
+@duas_group.command(name="list", description="See the shared dua list")
+async def duas_list_slash(interaction: discord.Interaction):
+    duas = load_dua_list()
+    if not duas:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Dua list", "No duas yet. Post one in #dua-list."),
+            ephemeral=True,
+        )
+        return
+    entries = sorted(duas, key=lambda d: d.get("created_at") or "", reverse=True)
+    lines = [logic.format_dua_list_line(d) for d in entries[:PAGE_SIZE]]
+    description = "\n".join(lines)
+    if len(duas) > PAGE_SIZE:
+        description += f"\n\nShowing {PAGE_SIZE} of {len(duas)}."
+    await interaction.response.send_message(
+        embed=keepsake_embed("Dua list", description), ephemeral=True
+    )
+
+
+@duas_group.command(name="search", description="Search the shared dua list")
+@app_commands.describe(query="A word, a name, or a date")
+async def duas_search_slash(interaction: discord.Interaction, query: str):
+    results = logic.search_dua_list(load_dua_list(), query)
+    if not results:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Dua list", f"Nothing found for '{query}'."),
+            ephemeral=True,
+        )
+        return
+    lines = [logic.format_dua_list_line(d) for d in results[:PAGE_SIZE]]
+    description = "\n".join(lines)
+    if len(results) > PAGE_SIZE:
+        description += f"\n\nShowing {PAGE_SIZE} of {len(results)}."
+    await interaction.response.send_message(
+        embed=keepsake_embed(f"Dua list — {query}", description), ephemeral=True
+    )
+
+
+@duas_group.command(name="answered", description="Mark a dua as answered")
+@app_commands.describe(message_link="Message link or id of the dua in #dua-list")
+async def duas_answered_slash(interaction: discord.Interaction, message_link: str):
+    message_id = logic.parse_message_link_or_id(message_link)
+    if message_id is None:
+        await interaction.response.send_message(
+            embed=message_embed("That does not look like a message link or id."),
+            ephemeral=True,
+        )
+        return
+    duas = load_dua_list()
+    if not logic.mark_dua_answered(duas, message_id, now_iso()):
+        await interaction.response.send_message(
+            embed=message_embed("I could not find that dua, or it is already marked answered."),
+            ephemeral=True,
+        )
+        return
+    save_dua_list(duas)
+    await interaction.response.send_message(
+        embed=keepsake_embed("Dua list", "Marked as answered."),
+        ephemeral=True,
+    )
+
+
+bot.tree.add_command(duas_group)
+
+
+names_group = app_commands.Group(name="names", description="Learn the 99 Names of Allah together")
+
+
+@names_group.command(name="today", description="The next Name of Allah, one at a time")
+async def names_today_slash(interaction: discord.Interaction):
+    state = load_names()
+    pending = logic.start_name(state)
+    if pending is None:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Allah's Names", "You learned all 99 Names."),
+            ephemeral=True,
+        )
+        return
+    save_names(state)
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            f"{pending['number']}. {pending['name']}",
+            f"{pending['meaning']}\n\n"
+            "Share what it means to you with /names learn, and the other "
+            "person does the same.",
+        ),
+        ephemeral=True,
+    )
+
+
+@names_group.command(name="learn", description="Share what today's Name means to you")
+@app_commands.describe(
+    name="Today's Name, e.g. Ar-Rahman",
+    reflection="What it means to you, in one or two lines",
+)
+async def names_learn_slash(interaction: discord.Interaction, name: str, reflection: str):
+    state = load_names()
+    status, completed = logic.add_name_reflection(
+        state, interaction.user.id, interaction.user.display_name, name, reflection, now_iso()
+    )
+    if status == "no_name":
+        await interaction.response.send_message(
+            embed=message_embed("Run /names today first, to see today's Name."),
+            ephemeral=True,
+        )
+        return
+    if status == "wrong_name":
+        pending = state.get("pending") or {}
+        await interaction.response.send_message(
+            embed=message_embed(f"Today's Name is {pending.get('name', 'not set yet')} — reflect on that one."),
+            ephemeral=True,
+        )
+        return
+    if status == "empty":
+        await interaction.response.send_message(
+            embed=message_embed("Write what it means to you first."),
+            ephemeral=True,
+        )
+        return
+    if status == "already":
+        await interaction.response.send_message(
+            embed=message_embed("You already shared yours for this Name. Waiting for the other person."),
+            ephemeral=True,
+        )
+        return
+    save_names(state)
+    if completed is None:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Name saved", "Saved. Waiting for the other person's reflection."),
+            ephemeral=True,
+        )
+        return
+    await interaction.response.send_message(
+        embed=keepsake_embed("Allah's Names", logic.format_name_entry(completed))
+    )
+
+
+@names_group.command(name="list", description="The Names you learned together")
+async def names_list_slash(interaction: discord.Interaction):
+    learned = load_names().get("learned", [])
+    if not learned:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Allah's Names", "No Names learned yet. Try /names today."),
+            ephemeral=True,
+        )
+        return
+    entries = sorted(learned, key=lambda e: e.get("number") or 0, reverse=True)
+    text = "\n\n".join(logic.format_name_entry(e) for e in entries[:PAGE_SIZE])
+    if len(learned) > PAGE_SIZE:
+        text += f"\n\nShowing {PAGE_SIZE} of {len(learned)}."
+    await interaction.response.send_message(
+        embed=keepsake_embed(f"Allah's Names — {len(learned)} of 99 learned", text),
+        ephemeral=True,
+    )
+
+
+bot.tree.add_command(names_group)
+
+
+nikahprep_group = app_commands.Group(name="nikahprep", description="One deen goal every 2 weeks")
+
+
+@nikahprep_group.command(name="set", description="Set one deen goal for the next 14 days")
+@app_commands.describe(goal="One goal, e.g. pray Fajr on time together")
+async def nikahprep_set_slash(interaction: discord.Interaction, goal: str):
+    state = load_nikahprep()
+    status, entry = logic.set_nikahprep_goal(
+        state, interaction.user.id, interaction.user.display_name, goal, now_iso()
+    )
+    if status == "empty":
+        await interaction.response.send_message(
+            embed=message_embed("Write the goal first."),
+            ephemeral=True,
+        )
+        return
+    if status == "active":
+        days = logic.nikahprep_days_left(entry, now_iso())
+        await interaction.response.send_message(
+            embed=message_embed(
+                f"A goal is already running: {entry.get('goal')}\n"
+                f"{days} day(s) left. Cancel it with /nikahprep cancel to set a new one."
+            ),
+            ephemeral=True,
+        )
+        return
+    save_nikahprep(state)
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            "Deen prep",
+            f"Goal for the next 14 days: {entry['goal']}\n\n"
+            f"Runs until {entry['end_date']}. Mark your part done with /nikahprep done.",
+        )
+    )
+
+
+@nikahprep_group.command(name="check", description="See the goal and how many days are left")
+async def nikahprep_check_slash(interaction: discord.Interaction):
+    state = load_nikahprep()
+    logic.refresh_nikahprep(state, now_iso())
+    save_nikahprep(state)
+    active = state.get("active")
+    if not active:
+        done = len([h for h in state.get("history", []) if h.get("completed")])
+        await interaction.response.send_message(
+            embed=keepsake_embed(
+                "Deen prep",
+                f"No goal running right now. Set one with /nikahprep set.\n\nGoals completed so far: {done}.",
+            ),
+            ephemeral=True,
+        )
+        return
+    days = logic.nikahprep_days_left(active, now_iso())
+    done_names = active.get("done_by_names") or []
+    text = (
+        f"Goal: {active.get('goal')}\n"
+        f"Days left: {days} (ends {active.get('end_date')})\n"
+        f"Set by: {active.get('set_by_name', 'unknown')}\n"
+    )
+    if done_names:
+        text += f"Done so far: {', '.join(done_names)}."
+    else:
+        text += "Nobody marked it done yet."
+    await interaction.response.send_message(
+        embed=keepsake_embed("Deen prep", text), ephemeral=True
+    )
+
+
+@nikahprep_group.command(name="done", description="Mark your part of the goal done")
+async def nikahprep_done_slash(interaction: discord.Interaction):
+    state = load_nikahprep()
+    status, completed = logic.mark_nikahprep_done(
+        state, interaction.user.id, interaction.user.display_name, now_iso()
+    )
+    if status == "none":
+        await interaction.response.send_message(
+            embed=message_embed("No goal is running. Set one with /nikahprep set."),
+            ephemeral=True,
+        )
+        return
+    if status == "expired":
+        await interaction.response.send_message(
+            embed=message_embed("The 14 days are up. Set a new goal with /nikahprep set."),
+            ephemeral=True,
+        )
+        return
+    if status == "already":
+        await interaction.response.send_message(
+            embed=message_embed("You already marked this one done. Waiting for the other person."),
+            ephemeral=True,
+        )
+        return
+    save_nikahprep(state)
+    if completed is None:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Deen prep", "Marked done. Waiting for the other person to mark it too."),
+            ephemeral=True,
+        )
+        return
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            "Deen prep",
+            f"Goal complete: {completed.get('goal')}\n\nBoth of you did it.",
+        )
+    )
+
+
+@nikahprep_group.command(name="cancel", description="Cancel the running goal")
+async def nikahprep_cancel_slash(interaction: discord.Interaction):
+    state = load_nikahprep()
+    if not logic.cancel_nikahprep(state):
+        await interaction.response.send_message(
+            embed=message_embed("No goal is running."),
+            ephemeral=True,
+        )
+        return
+    save_nikahprep(state)
+    await interaction.response.send_message(
+        embed=keepsake_embed("Deen prep", "Cancelled. You can set a new goal now."),
+        ephemeral=True,
+    )
+
+
+bot.tree.add_command(nikahprep_group)
+
+
+surah_group = app_commands.Group(name="surah", description="Memorise a surah together")
+
+
+@surah_group.command(name="challenge", description="Start a challenge to memorise a surah together")
+@app_commands.describe(surah="The surah, e.g. Al-Ikhlas")
+async def surah_challenge_slash(interaction: discord.Interaction, surah: str):
+    state = load_surah()
+    status, entry = logic.start_surah_challenge(
+        state, interaction.user.id, interaction.user.display_name, surah, now_iso()
+    )
+    if status == "empty":
+        await interaction.response.send_message(
+            embed=message_embed("Tell me which surah, e.g. Al-Ikhlas."),
+            ephemeral=True,
+        )
+        return
+    if status == "active":
+        await interaction.response.send_message(
+            embed=message_embed(
+                f"A challenge is already running: {entry.get('surah')}. "
+                "Finish it with /surah done first."
+            ),
+            ephemeral=True,
+        )
+        return
+    save_surah(state)
+    chapter = logic.quran_chapter_by_name(entry.get("surah") or "")
+    read_hint = f"\nRead it: /quran surah {chapter['name_simple']}" if chapter else ""
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            "Surah challenge",
+            f"Memorise {entry['surah']} together.\n\n"
+            "Update your progress with /surah progress, and mark it done with /surah done."
+            + read_hint,
+        )
+    )
+
+
+@surah_group.command(name="progress", description="Update how many verses you learned")
+@app_commands.describe(verses="How many verses you learned so far")
+async def surah_progress_slash(interaction: discord.Interaction, verses: int):
+    state = load_surah()
+    status, count = logic.update_surah_progress(
+        state, interaction.user.id, interaction.user.display_name, verses
+    )
+    if status == "none":
+        await interaction.response.send_message(
+            embed=message_embed("No challenge is running. Start one with /surah challenge."),
+            ephemeral=True,
+        )
+        return
+    if status == "bad":
+        await interaction.response.send_message(
+            embed=message_embed("Give me a whole number of verses, 0 or more."),
+            ephemeral=True,
+        )
+        return
+    save_surah(state)
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            "Surah challenge",
+            f"Saved: {count} verse(s) learned for {state['active'].get('surah')}.",
+        ),
+        ephemeral=True,
+    )
+
+
+@surah_group.command(name="done", description="Mark the surah memorised for you")
+async def surah_done_slash(interaction: discord.Interaction):
+    state = load_surah()
+    status, completed = logic.mark_surah_done(
+        state, interaction.user.id, interaction.user.display_name, now_iso()
+    )
+    if status == "none":
+        await interaction.response.send_message(
+            embed=message_embed("No challenge is running. Start one with /surah challenge."),
+            ephemeral=True,
+        )
+        return
+    if status == "already":
+        await interaction.response.send_message(
+            embed=message_embed("You already marked this one done. Waiting for the other person."),
+            ephemeral=True,
+        )
+        return
+    save_surah(state)
+    if completed is None:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Surah challenge", "Marked done. Waiting for the other person to mark it too."),
+            ephemeral=True,
+        )
+        return
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            "Surah challenge",
+            f"Memorised: {completed.get('surah')}\n\nBoth of you did it.",
+        )
+    )
+
+
+@surah_group.command(name="list", description="See past surah challenges")
+async def surah_list_slash(interaction: discord.Interaction):
+    state = load_surah()
+    history = state.get("history", [])
+    active = state.get("active")
+    if not history and not active:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Surah challenge", "No challenges yet. Try /surah challenge Al-Ikhlas."),
+            ephemeral=True,
+        )
+        return
+    parts = []
+    if active:
+        parts.append("Running now:\n" + logic.format_surah_challenge(active))
+    entries = sorted(history, key=lambda e: e.get("started_at") or "", reverse=True)
+    parts.extend(logic.format_surah_challenge(e) for e in entries[:PAGE_SIZE])
+    await interaction.response.send_message(
+        embed=keepsake_embed("Surah challenge", "\n\n".join(parts)), ephemeral=True
+    )
+
+
+bot.tree.add_command(surah_group)
+
+
+# ---------------------------------------------------------------- prefix versions
+
+@bot.command(name="setup")
+async def setup_prefix(ctx: commands.Context):
+    if ctx.guild is None:
+        await ctx.send(embed=message_embed("Run !setup inside your server, not in DMs."))
+        return
+    if not ctx.guild.me.guild_permissions.manage_channels:
+        await ctx.send(embed=message_embed("I need the Manage Channels permission to set up."))
+        return
+    result = await do_setup(ctx.guild)
+    channels = result["channels"]
+    created = result["created"]
+    note = "Created " + ", ".join(created) + "." if created else "Everything was already there, so I reused it."
+    await ctx.send(
+        embed=keepsake_embed(
+            "Keepsake is set up",
+            f"{note}\n\nPost photos in {channels['memories'].mention}\n"
+            f"Notes live in {channels['journal'].mention}\n"
+            f"Letters live in {channels['letters'].mention}\n"
+            f"Love notes live in {channels['lovenotes'].mention}\n"
+            f"Future home lives in {channels['futurehome'].mention}\n"
+            f"Pet photos live in {channels['pets'].mention}\n"
+            f"Shared duas live in {channels['duas'].mention}",
+        )
+    )
+
+
+@bot.command(name="help")
+async def help_prefix(ctx: commands.Context):
+    await ctx.send(embed=keepsake_embed("Keepsake", HELP_TEXT))
+
+
+@bot.command(name="vault")
+async def vault_prefix(ctx: commands.Context, *args: str):
+    memories = load_memories()
+    if args and args[0].lower() == "search" and len(args) > 1:
+        title, description = search_text(memories, " ".join(args[1:]))
+    elif args:
+        month = logic.parse_month_input(args[0])
+        if month is None:
+            await ctx.send(embed=message_embed("Use a month like 2026-12, or `!vault search <word>`."))
+            return
+        title, description = vault_list_text(memories, month)
+    else:
+        title, description = vault_list_text(memories, None)
+    await ctx.send(embed=keepsake_embed(title, description))
+
+
+@bot.command(name="journal")
+async def journal_prefix(ctx: commands.Context, *args: str):
+    if not args:
+        await ctx.send(
+            embed=message_embed("Reply to a photo with `!journal your note`, or use `!journal view <message link>`.")
+        )
+        return
+    if args[0].lower() == "view":
+        if len(args) < 2:
+            await ctx.send(embed=message_embed("Paste the photo's message link after `!journal view`."))
+            return
+        message_id = logic.parse_message_link_or_id(args[1])
+        if message_id is None:
+            await ctx.send(embed=message_embed("That does not look like a message link or id."))
+            return
+        notes = logic.notes_for_photo(load_journal(), message_id)
+        if not notes:
+            await ctx.send(embed=keepsake_embed("Journal", "No notes on that photo yet."))
+            return
+        lines = [
+            f"{(n.get('created_at') or '')[:10]} — {n.get('author_name', 'unknown')}: {n.get('note', '')}"
+            for n in notes
+        ]
+        await ctx.send(embed=keepsake_embed("Journal", "\n".join(lines)))
+        return
+    # Add a note: reply target first, then a link in the text, then latest photo.
+    note = " ".join(args)
+    if note.lower().startswith("add "):
+        note = note[4:].strip()
+    target = None
+    if ctx.message.reference and ctx.message.reference.resolved:
+        target = ctx.message.reference.resolved
+    elif ctx.message.reference and ctx.message.reference.message_id:
+        try:
+            target = await ctx.channel.fetch_message(ctx.message.reference.message_id)
+        except discord.DiscordException:
+            target = None
+    if target is None:
+        # A message link may be the last word of the note.
+        words = note.split()
+        if words:
+            maybe = await resolve_photo_message(ctx.guild, words[-1], None)
+            if maybe is not None and has_photo(maybe):
+                target = maybe
+                note = " ".join(words[:-1]).strip()
+    if target is None or not has_photo(target):
+        await ctx.send(
+            embed=message_embed("Reply to the photo with `!journal your note`, or put the photo's message link at the end.")
+        )
+        return
+    notes = load_journal()
+    entry = logic.make_journal_entry(
+        target.id, ctx.author.id, ctx.author.display_name, note, now_iso()
+    )
+    if not logic.add_journal(notes, entry):
+        await ctx.send(embed=message_embed("Write a note first."))
+        return
+    save_journal(notes)
+    await ctx.send(embed=keepsake_embed("Note saved", f"Saved on the photo from {target.author.display_name}."))
+
+
+@bot.command(name="find")
+async def find_prefix(ctx: commands.Context, *, query: str = ""):
+    if not query.strip():
+        await ctx.send(embed=message_embed("Tell me what to find: `!find <word or date>`."))
+        return
+    title, description = search_text(load_memories(), query)
+    await ctx.send(embed=keepsake_embed(title, description))
+
+
+@bot.command(name="backup")
+async def backup_prefix(ctx: commands.Context):
+    dates = load_dates()
+    movies = load_movies()
+    adhan_settings = load_adhan()
+    stats = logic.backup_stats(
+        load_memories(), load_journal(), load_letters(),
+        love_notes=load_love_notes(),
+        date_history=dates.get("history", []),
+        movie_history=movies.get("history", []),
+        cook_history=load_cook().get("history", []),
+        reading_history=load_reading().get("history", []),
+        future_home=load_future_home(),
+        pets=load_pets(),
+        sunset_days=load_sunsets().get("days", {}),
+        verse_pairs=len(load_verses().get("history", [])),
+        duas=load_duas(),
+        outfit_days=load_outfits().get("days", {}),
+        pray_times=load_pray().get("times", []),
+        adhan_users=len(adhan_settings.get("users", {})),
+        dua_list=load_dua_list(),
+        names_learned=len(load_names().get("learned", [])),
+        nikahprep_done=len([h for h in load_nikahprep().get("history", []) if h.get("completed")]),
+        surah_done=len(load_surah().get("history", [])),
+        quran_bookmarks=len(load_quran().get("bookmarks", [])),
+    )
+    await ctx.send(
+        embed=keepsake_embed(
+            "Backup",
+            f"Photos saved: {stats['photos']} across {stats['months']} months\n"
+            f"Journal notes: {stats['journal_notes']}\n"
+            f"Letters: {stats['letters']} ({stats['letters_sealed']} sealed, "
+            f"{stats['letters_opened']} opened)\n"
+            f"Love notes: {stats['love_notes']}\n"
+            f"Date nights picked: {stats['date_nights_picked']}\n"
+            f"Movies picked: {stats['movies_picked']}\n"
+            f"Dishes picked: {stats['dishes_picked']}\n"
+            f"Reading hours: {stats['reading_sessions']}\n"
+            f"Future-home photos: {stats['future_home_photos']}\n"
+            f"Pet photos: {stats['pet_photos']}\n"
+            f"Sunset days: {stats['sunset_days']}\n"
+            f"Verse pairs: {stats['verse_pairs']}\n"
+            f"Duas: {stats['duas']} ({stats['duas_sealed']} sealed)\n"
+            f"Outfit days: {stats['outfit_days']}\n"
+            f"Pray-together times: {stats['pray_times']}\n"
+            f"Adhan cities set: {stats['adhan_users']}\n"
+            f"Shared duas: {stats['dua_list']} ({stats['dua_list_answered']} answered)\n"
+            f"Names learned: {stats['names_learned']} of 99\n"
+            f"Deen goals completed: {stats['nikahprep_done']}\n"
+            f"Surahs memorised: {stats['surah_done']}\n"
+            f"Quran bookmarks: {stats['quran_bookmarks']}",
+        )
+    )
+
+
+@bot.command(name="export")
+async def export_prefix(ctx: commands.Context, month: str | None = None):
+    memories = load_memories()
+    if month is not None and logic.parse_month_input(month) is None:
+        await ctx.send(embed=message_embed("Use a month like 2026-12."))
+        return
+    month = logic.parse_month_input(month) if month else logic.latest_month(memories)
+    if month is None:
+        await ctx.send(embed=message_embed("No photos saved yet."))
+        return
+    text = logic.export_month_text(memories, month)
+    entries = [m for m in memories if m.get("month") == month]
+    payload = json.dumps(entries, indent=2, ensure_ascii=False)
+    await ctx.send(
+        embed=keepsake_embed(f"Export — {month}", f"{len(entries)} photos"),
+        files=[
+            discord.File(io.BytesIO(text.encode("utf-8")), filename=f"keepsake-{month}.txt"),
+            discord.File(io.BytesIO(payload.encode("utf-8")), filename=f"keepsake-{month}.json"),
+        ],
+    )
+
+
+@bot.command(name="letter")
+async def letter_prefix(ctx: commands.Context, *, text: str = ""):
+    if ctx.guild is None:
+        await ctx.send(embed=message_embed("Run this inside your server."))
+        return
+    if not text.strip():
+        await ctx.send(embed=message_embed("Write the letter after `!letter`."))
+        return
+    photo_id = None
+    words = text.split()
+    if words:
+        maybe_id = logic.parse_message_link_or_id(words[-1])
+        if maybe_id is not None:
+            photo_id = maybe_id
+            text = " ".join(words[:-1]).strip()
+    allowed = human_member_ids(ctx.guild)
+    if ctx.author.id not in allowed:
+        allowed.append(ctx.author.id)
+    letters = load_letters()
+    letter = logic.make_letter(
+        str(uuid.uuid4()), ctx.author.id, ctx.author.display_name,
+        text, photo_id, allowed, now_iso(),
+    )
+    letters.append(letter)
+    save_letters(letters)
+    channel = letters_channel(ctx.guild) or ctx.channel
+    await channel.send(embed=letter_sealed_embed(letter), view=LetterView(letter["id"]))
+    await ctx.send(embed=keepsake_embed("Letter sealed", "Posted as a sealed letter. Only the two of you can open it."))
+
+
+@bot.command(name="letters")
+async def letters_prefix(ctx: commands.Context):
+    letters = load_letters()
+    if not letters:
+        await ctx.send(embed=keepsake_embed("Letters", "No letters yet. Try /letter write."))
+        return
+    letters_sorted = sorted(letters, key=lambda x: x.get("created_at") or "", reverse=True)
+    lines = [
+        f"{(x.get('created_at') or '')[:10]} — {x.get('author_name', 'unknown')} — "
+        f"{'Sealed' if x.get('sealed') else 'Opened'}"
+        for x in letters_sorted[:PAGE_SIZE]
+    ]
+    await ctx.send(embed=keepsake_embed("Letters", "\n".join(lines)))
+
+
+# ---------------------------------------------------------------- prefix: date night / movie night
+
+async def pick_prefix(ctx: commands.Context, session: dict, save, kind_label: str):
+    if ctx.guild is None:
+        await ctx.send(embed=message_embed("Run this inside your server."))
+        return
+    if not logic.pick_ready(session):
+        await ctx.send(embed=waiting_embed(session, kind_label))
+        return
+    picked = logic.random_pick(session)
+    if picked is None:
+        await ctx.send(embed=waiting_embed(session, kind_label))
+        return
+    entrants = [e.get("user_name", "unknown") for e in logic.pick_entrants(session)]
+    logic.record_pick(session, picked, now_iso())
+    save(session)
+    await ctx.send(embed=pick_result_embed(picked, entrants))
+
+
+@bot.command(name="datenight")
+async def datenight_prefix(ctx: commands.Context, *args: str):
+    if not args:
+        await ctx.send(embed=message_embed("Use `!datenight add <idea>`, `!datenight list`, or `!datenight pick`."))
+        return
+    sub = args[0].lower()
+    if sub == "list":
+        title, description = pick_list_text(load_dates(), "Date night")
+        await ctx.send(embed=keepsake_embed(title, description))
+        return
+    if sub == "pick":
+        await pick_prefix(ctx, load_dates(), save_dates, "Date night")
+        return
+    if sub == "add":
+        idea = " ".join(args[1:]).strip()
+        if not idea:
+            await ctx.send(embed=message_embed("Add an idea after `!datenight add`."))
+            return
+        session = load_dates()
+        if not logic.add_pick_entry(session, ctx.author.id, ctx.author.display_name, idea, now_iso()):
+            await ctx.send(embed=message_embed("That idea is already in. Try a different one."))
+            return
+        save_dates(session)
+        await ctx.send(embed=keepsake_embed("Date night", f"Added: {idea}"))
+        return
+    await ctx.send(embed=message_embed("Use `!datenight add <idea>`, `!datenight list`, or `!datenight pick`."))
+
+
+@bot.command(name="movienight")
+async def movienight_prefix(ctx: commands.Context, *args: str):
+    if not args:
+        await ctx.send(embed=message_embed("Use `!movienight add <title>`, `!movienight list`, `!movienight pick`, or `!movienight rate <1-5> [note]`."))
+        return
+    sub = args[0].lower()
+    if sub == "list":
+        title, description = pick_list_text(load_movies(), "Movie night")
+        await ctx.send(embed=keepsake_embed(title, description))
+        return
+    if sub == "pick":
+        await pick_prefix(ctx, load_movies(), save_movies, "Movie night")
+        return
+    if sub == "add":
+        title = " ".join(args[1:]).strip()
+        if not title:
+            await ctx.send(embed=message_embed("Add a title after `!movienight add`."))
+            return
+        session = load_movies()
+        if not logic.add_pick_entry(session, ctx.author.id, ctx.author.display_name, title, now_iso()):
+            await ctx.send(embed=message_embed("That movie is already in. Try a different one."))
+            return
+        save_movies(session)
+        await ctx.send(embed=keepsake_embed("Movie night", f"Added: {title}"))
+        return
+    if sub == "rate":
+        if len(args) < 2:
+            await ctx.send(embed=message_embed("Rate it 1 to 5: `!movienight rate 5`."))
+            return
+        try:
+            rating = int(args[1])
+        except ValueError:
+            await ctx.send(embed=message_embed("Rate it 1 to 5: `!movienight rate 5`."))
+            return
+        if rating < 1 or rating > 5:
+            await ctx.send(embed=message_embed("Rate it 1 to 5."))
+            return
+        session = load_movies()
+        note = " ".join(args[2:]) if len(args) > 2 else None
+        if not logic.add_movie_rating(session, ctx.author.id, ctx.author.display_name, rating, note, now_iso()):
+            await ctx.send(embed=message_embed("No movie picked yet. Run `!movienight pick` first."))
+            return
+        save_movies(session)
+        picked = session["history"][-1]["choice"]
+        await ctx.send(embed=keepsake_embed("Movie night", f"Rated {picked}: {rating}/5"))
+        return
+    await ctx.send(embed=message_embed("Use `!movienight add <title>`, `!movienight list`, `!movienight pick`, or `!movienight rate <1-5> [note]`."))
+
+
+# ---------------------------------------------------------------- prefix: love notes
+
+@bot.command(name="lovenote")
+async def lovenote_prefix(ctx: commands.Context, *args: str):
+    # Replying to a voice message with !lovenote saves that voice note.
+    # Any text after !lovenote is the caption for it.
+    target = None
+    if ctx.message.reference and ctx.message.reference.resolved:
+        target = ctx.message.reference.resolved
+    elif ctx.message.reference and ctx.message.reference.message_id:
+        try:
+            target = await ctx.channel.fetch_message(ctx.message.reference.message_id)
+        except discord.DiscordException:
+            target = None
+    if target is not None:
+        audio = [
+            a for a in target.attachments
+            if logic.is_audio_filename(a.filename, a.content_type)
+        ]
+        if audio:
+            caption = " ".join(args).strip()
+            if len(caption) > LOVENOTE_MAX:
+                await ctx.send(embed=message_embed(f"Keep the caption to one short line — under {LOVENOTE_MAX} characters."))
+                return
+            notes = load_love_notes()
+            entry = logic.make_love_note_voice(
+                target.author.id, target.author.display_name, audio[0].url,
+                caption, target.id, target.channel.id,
+                ctx.guild.id if ctx.guild else None, target.created_at.isoformat(),
+            )
+            if logic.add_love_note(notes, entry):
+                save_love_notes(notes)
+                await ctx.send(embed=keepsake_embed("Love note saved", "Voice note saved."))
+            else:
+                await ctx.send(embed=message_embed("That voice note is already saved."))
+            return
+    if args and args[0].lower() == "list":
+        title, description = lovenote_list_text(load_love_notes())
+        await ctx.send(embed=keepsake_embed(title, description))
+        return
+    text = " ".join(args).strip()
+    if text.lower().startswith("add "):
+        text = text[4:].strip()
+    if not text:
+        await ctx.send(embed=message_embed("Write a line after `!lovenote`, or reply to a voice message with `!lovenote`."))
+        return
+    if len(text) > LOVENOTE_MAX:
+        await ctx.send(embed=message_embed(f"Keep it to one short line — under {LOVENOTE_MAX} characters."))
+        return
+    notes = load_love_notes()
+    entry = logic.make_love_note_text(ctx.author.id, ctx.author.display_name, text, now_iso())
+    if not logic.add_love_note(notes, entry):
+        await ctx.send(embed=message_embed("Write a line first."))
+        return
+    save_love_notes(notes)
+    await ctx.send(embed=keepsake_embed("Love note saved", text))
+
+
+# ---------------------------------------------------------------- prefix: cook / reading / home / pets / sunset
+
+async def resolve_photo_for_prefix(
+    ctx: commands.Context, link_or_id: str | None
+) -> tuple[discord.Message | None, str | None]:
+    """Prefix version of resolve_photo_for_command. Also accepts a
+    replied-to message."""
+    if ctx.guild is None:
+        return None, "Run this inside your server."
+    target = None
+    if ctx.message.reference and ctx.message.reference.resolved:
+        target = ctx.message.reference.resolved
+    elif ctx.message.reference and ctx.message.reference.message_id:
+        try:
+            target = await ctx.channel.fetch_message(ctx.message.reference.message_id)
+        except discord.DiscordException:
+            target = None
+    if target is not None and has_photo(target):
+        return target, None
+    if link_or_id:
+        target = await resolve_photo_message(ctx.guild, link_or_id, None)
+        if target is None or not has_photo(target):
+            return None, "I could not find a photo at that link. Copy the message link from the photo itself."
+        return target, None
+    memories = load_memories()
+    if not memories:
+        return None, "No photos saved yet. Post a photo in #memories first, or paste the photo's message link."
+    latest = sorted(memories, key=lambda e: e.get("created_at") or "")[-1]
+    target = await resolve_photo_message(ctx.guild, str(latest.get("message_id")), None)
+    if target is None or not has_photo(target):
+        return None, "I could not open that photo. Paste its message link instead."
+    return target, None
+
+
+@bot.command(name="cook")
+async def cook_prefix(ctx: commands.Context, *args: str):
+    if not args:
+        await ctx.send(embed=message_embed("Use `!cook add <dish>`, `!cook list`, `!cook pick`, or `!cook done [message link]`."))
+        return
+    sub = args[0].lower()
+    if sub == "list":
+        title, description = pick_list_text(load_cook(), "Cook together")
+        await ctx.send(embed=keepsake_embed(title, description))
+        return
+    if sub == "pick":
+        await pick_prefix(ctx, load_cook(), save_cook, "Cook together")
+        return
+    if sub == "add":
+        dish = " ".join(args[1:]).strip()
+        if not dish:
+            await ctx.send(embed=message_embed("Add a dish after `!cook add`."))
+            return
+        session = load_cook()
+        if not logic.add_pick_entry(session, ctx.author.id, ctx.author.display_name, dish, now_iso()):
+            await ctx.send(embed=message_embed("That dish is already in. Try a different one."))
+            return
+        save_cook(session)
+        await ctx.send(embed=keepsake_embed("Cook together", f"Added: {dish}"))
+        return
+    if sub == "done":
+        link = args[1] if len(args) > 1 else None
+        target, error = await resolve_photo_for_prefix(ctx, link)
+        if target is None:
+            await ctx.send(embed=message_embed(error or "I could not find that photo."))
+            return
+        session = load_cook()
+        if not logic.attach_cook_photo(
+            session, ctx.author.id, ctx.author.display_name,
+            first_photo_url(target) or "", target.id,
+            f"https://discord.com/channels/{ctx.guild.id}/{target.channel.id}/{target.id}",
+            now_iso(),
+        ):
+            await ctx.send(embed=message_embed("No dish picked yet. Run `!cook pick` first."))
+            return
+        save_cook(session)
+        dish = session["history"][-1]["choice"]
+        await ctx.send(embed=keepsake_embed("Cook together", f"Your photo is saved on {dish}."))
+        return
+    await ctx.send(embed=message_embed("Use `!cook add <dish>`, `!cook list`, `!cook pick`, or `!cook done [message link]`."))
+
+
+@bot.command(name="reading")
+async def reading_prefix(ctx: commands.Context, *args: str):
+    if not args:
+        await ctx.send(embed=message_embed("Use `!reading start [minutes] [book]`, `!reading line <text>`, `!reading list`, or `!reading cancel`."))
+        return
+    sub = args[0].lower()
+    if sub == "list":
+        history = load_reading().get("history", [])
+        if not history:
+            await ctx.send(embed=keepsake_embed("Reading hour", "No reading hours saved yet. Try !reading start."))
+            return
+        entries = sorted(history, key=lambda e: e.get("started_at") or "", reverse=True)
+        text = "\n\n".join(logic.format_reading_entry(e) for e in entries[:PAGE_SIZE])
+        if len(history) > PAGE_SIZE:
+            text += f"\n\nShowing {PAGE_SIZE} of {len(history)}."
+        await ctx.send(embed=keepsake_embed("Reading hour", text))
+        return
+    if sub == "cancel":
+        state = load_reading()
+        if not logic.cancel_reading(state):
+            await ctx.send(embed=message_embed("No reading hour is running."))
+            return
+        cancel_reading_task()
+        save_reading(state)
+        await ctx.send(embed=keepsake_embed("Reading hour", "Cancelled."))
+        return
+    if sub == "line":
+        text = " ".join(args[1:]).strip()
+        state = load_reading()
+        status, completed = logic.add_reading_line(
+            state, ctx.author.id, ctx.author.display_name, text, now_iso()
+        )
+        if status == "not_collecting":
+            await ctx.send(embed=message_embed("The timer has not rung yet. Wait for the ping, then share your line."))
+            return
+        if status == "empty":
+            await ctx.send(embed=message_embed("Write a line first."))
+            return
+        if status == "already":
+            await ctx.send(embed=message_embed("You already shared your line for this reading hour."))
+            return
+        save_reading(state)
+        await ctx.send(embed=keepsake_embed("Line saved", "Saved. Waiting for the other person's line."))
+        if completed is not None:
+            try:
+                await ctx.channel.send(embed=keepsake_embed("Reading hour", logic.format_reading_entry(completed)))
+            except discord.DiscordException:
+                pass
+        return
+    if sub == "start":
+        if ctx.guild is None:
+            await ctx.send(embed=message_embed("Run this inside your server."))
+            return
+        minutes = 30
+        book = None
+        rest = list(args[1:])
+        if rest and rest[0].isdigit():
+            minutes = int(rest[0])
+            rest = rest[1:]
+        if rest:
+            book = " ".join(rest)
+        state = load_reading()
+        now = datetime.now(timezone.utc)
+        ends = now + timedelta(minutes=minutes)
+        ok, error = logic.start_reading(
+            state, ctx.author.id, ctx.author.display_name, minutes, book,
+            ctx.channel.id, ctx.guild.id, now.isoformat(), ends.isoformat(),
+        )
+        if not ok:
+            await ctx.send(embed=message_embed(error))
+            return
+        save_reading(state)
+        start_reading_task((ends - now).total_seconds())
+        book_text = f" — {book.strip()}" if book and book.strip() else ""
+        await ctx.send(embed=keepsake_embed(
+            "Reading hour started",
+            f"{minutes} minutes{book_text}.\n\nI will ping you both when the time is up. Then share your favourite line.",
+        ))
+        return
+    await ctx.send(embed=message_embed("Use `!reading start [minutes] [book]`, `!reading line <text>`, `!reading list`, or `!reading cancel`."))
+
+
+@bot.command(name="home")
+async def home_prefix(ctx: commands.Context, *args: str):
+    if args and args[0].lower() == "search" and len(args) > 1:
+        query = " ".join(args[1:])
+        results = logic.search_memories(load_future_home(), query)
+        if not results:
+            await ctx.send(embed=keepsake_embed("Future home", f"Nothing found for '{query}'."))
+            return
+        lines = [logic.format_memory_line(e) for e in results[:PAGE_SIZE]]
+        description = "\n".join(lines)
+        if len(results) > PAGE_SIZE:
+            description += f"\n\nShowing {PAGE_SIZE} of {len(results)}."
+        await ctx.send(embed=keepsake_embed(f"Future home — {query}", description))
+        return
+    photos = load_future_home()
+    if not photos:
+        await ctx.send(embed=keepsake_embed("Future home", "Nothing on the board yet. Post a photo in #future-home."))
+        return
+    entries = sorted(photos, key=lambda e: e.get("created_at") or "", reverse=True)
+    lines = [logic.format_memory_line(e) for e in entries[:PAGE_SIZE]]
+    description = "\n".join(lines)
+    if len(entries) > PAGE_SIZE:
+        description += f"\n\nShowing {PAGE_SIZE} of {len(entries)}."
+    await ctx.send(embed=keepsake_embed("Future home", description))
+
+
+@bot.command(name="pets")
+async def pets_prefix(ctx: commands.Context, *args: str):
+    if not args or args[0].lower() == "list":
+        pets = load_pets()
+        if not pets:
+            await ctx.send(embed=keepsake_embed("Pets", "No pet photos yet. Post one in #pets, or react 🐾 to a photo in #memories."))
+            return
+        entries = sorted(pets, key=lambda e: e.get("created_at") or "", reverse=True)
+        lines = [logic.format_pet_line(e) for e in entries[:PAGE_SIZE]]
+        description = "\n".join(lines)
+        if len(entries) > PAGE_SIZE:
+            description += f"\n\nShowing {PAGE_SIZE} of {len(entries)}."
+        await ctx.send(embed=keepsake_embed("Pets", description))
+        return
+    if args[0].lower() == "add":
+        link = None
+        name_words = list(args[1:])
+        if name_words and logic.parse_message_link_or_id(name_words[0]) is not None:
+            link = name_words[0]
+            name_words = name_words[1:]
+        pet_name = " ".join(name_words).strip() or None
+        target, error = await resolve_photo_for_prefix(ctx, link)
+        if target is None:
+            await ctx.send(embed=message_embed(error or "I could not find that photo."))
+            return
+        pets = load_pets()
+        entry = logic.make_pet_entry(
+            logic.make_memory_entry(
+                author_id=target.author.id,
+                author_name=target.author.display_name,
+                caption=target.content or "",
+                attachment_url=first_photo_url(target) or "",
+                message_id=target.id,
+                channel_id=target.channel.id,
+                guild_id=ctx.guild.id if ctx.guild else None,
+                created_iso=target.created_at.isoformat(),
+            ),
+            pet_name,
+        )
+        if not logic.add_memory(pets, entry):
+            await ctx.send(embed=message_embed("That photo is already saved as a pet memory."))
+            return
+        save_pets(pets)
+        name = f" — {pet_name}" if pet_name else ""
+        await ctx.send(embed=keepsake_embed("Pet memory saved", f"Saved{name}."))
+        return
+    await ctx.send(embed=message_embed("Use `!pets add [message link] [pet name]`, or `!pets list`."))
+
+
+@bot.command(name="sunset")
+async def sunset_prefix(ctx: commands.Context, *args: str):
+    if args and args[0].lower() == "list":
+        store = load_sunsets()
+        days = sorted(store.get("days", {}).values(), key=lambda d: d.get("date") or "", reverse=True)
+        if not days:
+            await ctx.send(embed=keepsake_embed("Sunset for two", "No sunsets saved yet. Add one with !sunset add."))
+            return
+        text = "\n\n".join(logic.format_sunset_day(d) for d in days[:PAGE_SIZE])
+        if len(days) > PAGE_SIZE:
+            text += f"\n\nShowing {PAGE_SIZE} of {len(days)}."
+        await ctx.send(embed=keepsake_embed("Sunset for two", text))
+        return
+    if args and args[0].lower() == "today":
+        store = load_sunsets()
+        day = store["days"].get(datetime.now(timezone.utc).date().isoformat())
+        if not day:
+            await ctx.send(embed=keepsake_embed("Sunset for two", "No sunsets today yet. Add one with !sunset add."))
+            return
+        await ctx.send(embed=keepsake_embed("Sunset for two", logic.format_sunset_day(day)))
+        return
+    if args and args[0].lower() == "add":
+        link = None
+        place_words = list(args[1:])
+        if place_words and logic.parse_message_link_or_id(place_words[0]) is not None:
+            link = place_words[0]
+            place_words = place_words[1:]
+        place = " ".join(place_words).strip() or None
+        target, error = await resolve_photo_for_prefix(ctx, link)
+        if target is None:
+            await ctx.send(embed=message_embed(error or "I could not find that photo."))
+            return
+        store = load_sunsets()
+        day = target.created_at.date().isoformat()
+        result = logic.add_sunset(
+            store, ctx.author.id, ctx.author.display_name,
+            first_photo_url(target) or "", target.id,
+            f"https://discord.com/channels/{ctx.guild.id}/{target.channel.id}/{target.id}",
+            place, day, now_iso(),
+        )
+        save_sunsets(store)
+        text = "Saved your sunset for today." if result == "added" else "Updated your sunset for today."
+        if not logic.sunset_day_complete(store["days"][day]):
+            text += " Waiting for the other person's sunset."
+        await ctx.send(embed=keepsake_embed("Sunset for two", text))
+        return
+    # !sunset on its own = today.
+    store = load_sunsets()
+    day = store["days"].get(datetime.now(timezone.utc).date().isoformat())
+    if not day:
+        await ctx.send(embed=keepsake_embed("Sunset for two", "No sunsets today yet. Add one with !sunset add."))
+        return
+    await ctx.send(embed=keepsake_embed("Sunset for two", logic.format_sunset_day(day)))
+
+
+# ---------------------------------------------------------------- prefix: verse / dua / outfit / pray / adhan
+
+@bot.command(name="verse")
+async def verse_prefix(ctx: commands.Context, *args: str):
+    if not args or args[0].lower() == "list":
+        state = load_verses()
+        history = state.get("history", [])
+        pending = (state.get("pending") or {}).get("entries", {})
+        if not history and not pending:
+            await ctx.send(embed=keepsake_embed("Favourite verse", "No verses yet. Try !verse add 2:152 your line."))
+            return
+        parts = []
+        entries = sorted(history, key=lambda e: e.get("date") or "", reverse=True)
+        parts.extend(logic.format_verse_entry(e) for e in entries[:PAGE_SIZE])
+        if pending:
+            names = ", ".join(v.get("user_name", "unknown") for v in pending.values())
+            parts.append(f"Waiting for the other person — so far: {names}.")
+        await ctx.send(embed=keepsake_embed("Favourite verse", "\n\n".join(parts)))
+        return
+    if args[0].lower() == "add":
+        rest = list(args[1:])
+        if len(rest) < 2:
+            await ctx.send(embed=message_embed("Use !verse add 2:152 your line about it."))
+            return
+        reference, line = rest[0], " ".join(rest[1:])
+        state = load_verses()
+        status, completed = logic.add_verse_entry(
+            state, ctx.author.id, ctx.author.display_name, reference, line, now_iso()
+        )
+        if status == "empty":
+            await ctx.send(embed=message_embed("Use a reference like 2:152, and write one line about it."))
+            return
+        if status == "already":
+            await ctx.send(embed=message_embed("You already shared yours for this round. Waiting for the other person."))
+            return
+        save_verses(state)
+        if completed is None:
+            ref = logic.parse_verse_reference(reference) or reference
+            await ctx.send(embed=keepsake_embed(
+                "Verse saved",
+                f"Saved. Waiting for the other person's verse.\n\nRead it: !quran verse {ref}",
+            ))
+            return
+        refs = " · ".join(
+            f"!quran verse {item.get('reference', '')}" for item in completed.get("entries", [])
+        )
+        await ctx.send(embed=keepsake_embed(
+            "Favourite verse",
+            logic.format_verse_entry(completed) + (f"\n\nRead them: {refs}" if refs else ""),
+        ))
+        return
+    await ctx.send(embed=message_embed("Use !verse add 2:152 your line, or !verse list."))
+
+
+@bot.command(name="dua")
+async def dua_prefix(ctx: commands.Context, *args: str):
+    if args and args[0].lower() == "list":
+        duas = load_duas()
+        counts = logic.dua_counts(duas, ctx.author.id)
+        lines = [
+            f"Sent: {counts['sent']} — Received: {counts['received']} "
+            f"({counts['received_sealed']} still sealed)"
+        ]
+        received = [
+            d for d in duas
+            if int(d.get("author_id", -1)) != ctx.author.id
+            and ctx.author.id in [int(i) for i in d.get("allowed_ids", [])]
+        ]
+        for dua in sorted(received, key=lambda x: x.get("created_at") or "", reverse=True)[:PAGE_SIZE]:
+            status = "Sealed" if dua.get("sealed") else "Opened"
+            lines.append(
+                f"{(dua.get('created_at') or '')[:10]} — from {dua.get('author_name', 'unknown')} — {status}"
+            )
+        if not duas:
+            lines.append("No duas yet. Try !dua your dua.")
+        await ctx.send(embed=keepsake_embed("Duas", "\n".join(lines)))
+        return
+    if ctx.guild is None:
+        await ctx.send(embed=message_embed("Run this inside your server."))
+        return
+    text = " ".join(args).strip()
+    if text.lower().startswith("add "):
+        text = text[4:].strip()
+    if not text:
+        await ctx.send(embed=message_embed("Write the dua after !dua, or use !dua list."))
+        return
+    allowed = human_member_ids(ctx.guild)
+    if ctx.author.id not in allowed:
+        allowed.append(ctx.author.id)
+    duas = load_duas()
+    dua = logic.make_dua(
+        str(uuid.uuid4()), ctx.author.id, ctx.author.display_name,
+        text, allowed, now_iso(),
+    )
+    duas.append(dua)
+    save_duas(duas)
+    channel = letters_channel(ctx.guild) or ctx.channel
+    await channel.send(embed=dua_sealed_embed(dua), view=DuaView(dua["id"]))
+    await ctx.send(embed=keepsake_embed("Dua sealed", "Posted as a sealed dua. Only the person it was written for can open it."))
+
+
+@bot.command(name="outfit")
+async def outfit_prefix(ctx: commands.Context, *args: str):
+    if args and args[0].lower() == "list":
+        store = load_outfits()
+        days = sorted(store.get("days", {}).values(), key=lambda d: d.get("date") or "", reverse=True)
+        if not days:
+            await ctx.send(embed=keepsake_embed("Matching outfits", "No outfits saved yet. Add one with !outfit add."))
+            return
+        text = "\n\n".join(logic.format_outfit_day(d) for d in days[:PAGE_SIZE])
+        if len(days) > PAGE_SIZE:
+            text += f"\n\nShowing {PAGE_SIZE} of {len(days)}."
+        await ctx.send(embed=keepsake_embed("Matching outfits", text))
+        return
+    if args and args[0].lower() == "today":
+        store = load_outfits()
+        day = store["days"].get(datetime.now(timezone.utc).date().isoformat())
+        if not day:
+            await ctx.send(embed=keepsake_embed("Matching outfits", "No outfits today yet. Add one with !outfit add."))
+            return
+        await ctx.send(embed=keepsake_embed("Matching outfits", logic.format_outfit_day(day)))
+        return
+    if args and args[0].lower() == "add":
+        link = args[1] if len(args) > 1 else None
+        target, error = await resolve_photo_for_prefix(ctx, link)
+        if target is None:
+            await ctx.send(embed=message_embed(error or "I could not find that photo."))
+            return
+        store = load_outfits()
+        day = target.created_at.date().isoformat()
+        result = logic.add_outfit(
+            store, ctx.author.id, ctx.author.display_name,
+            first_photo_url(target) or "", target.id,
+            f"https://discord.com/channels/{ctx.guild.id}/{target.channel.id}/{target.id}",
+            day, now_iso(),
+        )
+        save_outfits(store)
+        text = "Saved your outfit for today." if result == "added" else "Updated your outfit for today."
+        if not logic.outfit_day_complete(store["days"][day]):
+            text += " Waiting for the other person's outfit."
+        await ctx.send(embed=keepsake_embed("Matching outfits", text))
+        return
+    # !outfit on its own = today.
+    store = load_outfits()
+    day = store["days"].get(datetime.now(timezone.utc).date().isoformat())
+    if not day:
+        await ctx.send(embed=keepsake_embed("Matching outfits", "No outfits today yet. Add one with !outfit add."))
+        return
+    await ctx.send(embed=keepsake_embed("Matching outfits", logic.format_outfit_day(day)))
+
+
+@bot.command(name="pray")
+async def pray_prefix(ctx: commands.Context, *args: str):
+    if not args or args[0].lower() == "list":
+        times = load_pray().get("times", [])
+        if not times:
+            await ctx.send(embed=keepsake_embed("Pray together", "No agreed times yet. Try !pray set 19:30."))
+            return
+        lines = [
+            f"{t.get('time')} ({t.get('tz', 'UTC')}) — set by {t.get('set_by_name', 'unknown')}"
+            for t in sorted(times, key=lambda x: x.get("time") or "")
+        ]
+        await ctx.send(embed=keepsake_embed("Pray together", "\n".join(lines)))
+        return
+    if args[0].lower() == "cancel":
+        store = load_pray()
+        if len(args) < 2:
+            removed = logic.cancel_pray_time(store)
+            if not removed:
+                await ctx.send(embed=message_embed("No agreed times to cancel."))
+                return
+            save_pray(store)
+            await ctx.send(embed=keepsake_embed("Pray together", f"Cancelled {removed} agreed time(s)."))
+            return
+        parsed = logic.parse_pray_time(args[1])
+        if parsed is None:
+            await ctx.send(embed=message_embed("Use a time like 19:30, 7:30pm, or 7pm."))
+            return
+        removed = logic.cancel_pray_time(store, parsed)
+        if not removed:
+            await ctx.send(embed=message_embed(f"{parsed} was not set."))
+            return
+        save_pray(store)
+        await ctx.send(embed=keepsake_embed("Pray together", f"Cancelled {parsed}."))
+        return
+    if args[0].lower() == "set":
+        if ctx.guild is None:
+            await ctx.send(embed=message_embed("Run this inside your server."))
+            return
+        if len(args) < 2:
+            await ctx.send(embed=message_embed("Use !pray set 19:30."))
+            return
+        parsed = logic.parse_pray_time(args[1])
+        if parsed is None:
+            await ctx.send(embed=message_embed("Use a time like 19:30, 7:30pm, or 7pm."))
+            return
+        adhan = logic.adhan_user(load_adhan(), ctx.author.id)
+        tz_name = (adhan or {}).get("tz") or "UTC"
+        tz_note = f" ({tz_name})" if tz_name != "UTC" else " (UTC — set your city with !adhan set so it uses your time)"
+        store = load_pray()
+        if not logic.add_pray_time(
+            store, ctx.author.id, ctx.author.display_name, parsed, tz_name,
+            ctx.guild.id, ctx.channel.id, now_iso(),
+        ):
+            await ctx.send(embed=message_embed(f"{parsed} is already set. See them with !pray list."))
+            return
+        save_pray(store)
+        await ctx.send(embed=keepsake_embed("Pray together", f"I will ping you both at {parsed}{tz_note}."))
+        return
+    await ctx.send(embed=message_embed("Use !pray set <time>, !pray list, or !pray cancel [time]."))
+
+
+@bot.command(name="adhan")
+async def adhan_prefix(ctx: commands.Context, *args: str):
+    if not args:
+        await ctx.send(embed=message_embed("Use !adhan set <city>, <country> [method], !adhan today, !adhan next, !adhan methods, or !adhan off."))
+        return
+    sub = args[0].lower()
+    if sub == "methods":
+        lines = [f"{num} — {name}" for num, name in sorted(logic.ADHAN_METHODS.items())]
+        await ctx.send(embed=keepsake_embed("Adhan methods", "ISNA (2) is the default — it fits the US.\n\n" + "\n".join(lines)))
+        return
+    if sub == "today":
+        if ctx.guild is None:
+            await ctx.send(embed=message_embed("Run this inside your server."))
+            return
+        text = await adhan_day_text(ctx.guild)
+        await ctx.send(embed=keepsake_embed("Prayer times — today", text))
+        return
+    if sub == "next":
+        if ctx.guild is None:
+            await ctx.send(embed=message_embed("Run this inside your server."))
+            return
+        text = await adhan_next_text(ctx.guild)
+        await ctx.send(embed=keepsake_embed("Next prayer", text))
+        return
+    if sub == "off":
+        settings = load_adhan()
+        user = logic.adhan_user(settings, ctx.author.id)
+        if user is None or not user.get("enabled"):
+            await ctx.send(embed=message_embed("You do not have Adhan pings on. Set a city with !adhan set first."))
+            return
+        user["enabled"] = False
+        save_adhan(settings)
+        await ctx.send(embed=keepsake_embed("Adhan off", "No more prayer-time pings for you. Run !adhan set again to turn them back on."))
+        return
+    if sub == "set":
+        if ctx.guild is None:
+            await ctx.send(embed=message_embed("Run this inside your server."))
+            return
+        rest = " ".join(args[1:]).strip()
+        if not rest:
+            await ctx.send(embed=message_embed("Use !adhan set <city>, <country> — e.g. !adhan set Coachella, United States."))
+            return
+        parts = [p.strip() for p in rest.split(",")]
+        method = logic.ADHAN_DEFAULT_METHOD
+        if parts and parts[-1].isdigit():
+            method = int(parts[-1])
+            parts = parts[:-1]
+        if len(parts) < 2 or method not in logic.ADHAN_METHODS:
+            await ctx.send(embed=message_embed("Use !adhan set <city>, <country> — e.g. !adhan set Coachella, United States. For a method, add the number at the end."))
+            return
+        city, country = parts[0], ", ".join(parts[1:])
+        settings = load_adhan()
+        user = logic.set_adhan_user(
+            settings, ctx.author.id, ctx.author.display_name,
+            city, country, method, ctx.guild.id, ctx.channel.id, now_iso(),
+        )
+        if user is None:
+            await ctx.send(embed=message_embed("Give me a city and a country, e.g. !adhan set Coachella, United States."))
+            return
+        save_adhan(settings)
+        entry = await ensure_adhan_cache(settings, user)
+        method_name = logic.ADHAN_METHODS[method]
+        if entry is None:
+            await ctx.send(embed=keepsake_embed(
+                "Adhan set",
+                f"Saved: {city}, {country} — {method_name}.\n\n"
+                "I could not fetch today's prayer times yet. I will try again in a minute.",
+            ))
+            return
+        await ctx.send(embed=keepsake_embed(
+            "Adhan set",
+            f"Saved: {city}, {country} — {method_name}.\n\n"
+            "I will ping you here at prayer time.\n\n"
+            + logic.format_adhan_day(user, entry["timings"]),
+        ))
+        return
+    await ctx.send(embed=message_embed("Use !adhan set <city>, <country> [method], !adhan today, !adhan next, !adhan methods, or !adhan off."))
+
+
+# ---------------------------------------------------------------- prefix: duas / names / nikahprep / surah
+
+@bot.command(name="duas")
+async def duas_prefix(ctx: commands.Context, *args: str):
+    if not args or args[0].lower() == "list":
+        duas = load_dua_list()
+        if not duas:
+            await ctx.send(embed=keepsake_embed("Dua list", "No duas yet. Post one in #dua-list."))
+            return
+        entries = sorted(duas, key=lambda d: d.get("created_at") or "", reverse=True)
+        lines = [logic.format_dua_list_line(d) for d in entries[:PAGE_SIZE]]
+        description = "\n".join(lines)
+        if len(duas) > PAGE_SIZE:
+            description += f"\n\nShowing {PAGE_SIZE} of {len(duas)}."
+        await ctx.send(embed=keepsake_embed("Dua list", description))
+        return
+    if args[0].lower() == "search" and len(args) > 1:
+        query = " ".join(args[1:])
+        results = logic.search_dua_list(load_dua_list(), query)
+        if not results:
+            await ctx.send(embed=keepsake_embed("Dua list", f"Nothing found for '{query}'."))
+            return
+        lines = [logic.format_dua_list_line(d) for d in results[:PAGE_SIZE]]
+        description = "\n".join(lines)
+        if len(results) > PAGE_SIZE:
+            description += f"\n\nShowing {PAGE_SIZE} of {len(results)}."
+        await ctx.send(embed=keepsake_embed(f"Dua list — {query}", description))
+        return
+    if args[0].lower() == "answered" and len(args) > 1:
+        message_id = logic.parse_message_link_or_id(args[1])
+        if message_id is None:
+            await ctx.send(embed=message_embed("That does not look like a message link or id."))
+            return
+        duas = load_dua_list()
+        if not logic.mark_dua_answered(duas, message_id, now_iso()):
+            await ctx.send(embed=message_embed("I could not find that dua, or it is already marked answered."))
+            return
+        save_dua_list(duas)
+        await ctx.send(embed=keepsake_embed("Dua list", "Marked as answered."))
+        return
+    await ctx.send(embed=message_embed("Use !duas list, !duas search <word>, or !duas answered <message link>."))
+
+
+@bot.command(name="names")
+async def names_prefix(ctx: commands.Context, *args: str):
+    if not args or args[0].lower() == "today":
+        state = load_names()
+        pending = logic.start_name(state)
+        if pending is None:
+            await ctx.send(embed=keepsake_embed("Allah's Names", "You learned all 99 Names."))
+            return
+        save_names(state)
+        await ctx.send(embed=keepsake_embed(
+            f"{pending['number']}. {pending['name']}",
+            f"{pending['meaning']}\n\nShare what it means to you with !names learn, and the other person does the same.",
+        ))
+        return
+    if args[0].lower() == "list":
+        learned = load_names().get("learned", [])
+        if not learned:
+            await ctx.send(embed=keepsake_embed("Allah's Names", "No Names learned yet. Try !names today."))
+            return
+        entries = sorted(learned, key=lambda e: e.get("number") or 0, reverse=True)
+        text = "\n\n".join(logic.format_name_entry(e) for e in entries[:PAGE_SIZE])
+        if len(learned) > PAGE_SIZE:
+            text += f"\n\nShowing {PAGE_SIZE} of {len(learned)}."
+        await ctx.send(embed=keepsake_embed(f"Allah's Names — {len(learned)} of 99 learned", text))
+        return
+    if args[0].lower() == "learn":
+        rest = " ".join(args[1:]).strip()
+        state = load_names()
+        pending = state.get("pending")
+        if pending is None:
+            await ctx.send(embed=message_embed("Run !names today first, to see today's Name."))
+            return
+        # Split "Name | reflection" on |, or match the pending Name
+        # at the start of the text (Names can be several words long).
+        name, reflection = None, None
+        if "|" in rest:
+            left, right = rest.split("|", 1)
+            name, reflection = left.strip(), right.strip()
+        else:
+            words = rest.split()
+            for i in range(len(words), 0, -1):
+                candidate = " ".join(words[:i])
+                if logic._normalise_name(candidate) == logic._normalise_name(pending.get("name", "")):
+                    name, reflection = candidate, " ".join(words[i:]).strip()
+                    break
+        if name is None or not reflection:
+            await ctx.send(embed=message_embed(
+                f"Use !names learn {pending.get('name')} | what it means to you."
+            ))
+            return
+        status, completed = logic.add_name_reflection(
+            state, ctx.author.id, ctx.author.display_name, name, reflection, now_iso()
+        )
+        if status == "wrong_name":
+            await ctx.send(embed=message_embed(f"Today's Name is {pending.get('name')} — reflect on that one."))
+            return
+        if status == "empty":
+            await ctx.send(embed=message_embed("Write what it means to you first."))
+            return
+        if status == "already":
+            await ctx.send(embed=message_embed("You already shared yours for this Name. Waiting for the other person."))
+            return
+        save_names(state)
+        if completed is None:
+            await ctx.send(embed=keepsake_embed("Name saved", "Saved. Waiting for the other person's reflection."))
+            return
+        await ctx.send(embed=keepsake_embed("Allah's Names", logic.format_name_entry(completed)))
+        return
+    await ctx.send(embed=message_embed("Use !names today, !names learn <name> | <what it means to you>, or !names list."))
+
+
+@bot.command(name="nikahprep")
+async def nikahprep_prefix(ctx: commands.Context, *args: str):
+    if not args or args[0].lower() == "check":
+        state = load_nikahprep()
+        logic.refresh_nikahprep(state, now_iso())
+        save_nikahprep(state)
+        active = state.get("active")
+        if not active:
+            done = len([h for h in state.get("history", []) if h.get("completed")])
+            await ctx.send(embed=keepsake_embed(
+                "Deen prep",
+                f"No goal running right now. Set one with !nikahprep set <goal>.\n\nGoals completed so far: {done}.",
+            ))
+            return
+        days = logic.nikahprep_days_left(active, now_iso())
+        done_names = active.get("done_by_names") or []
+        text = (
+            f"Goal: {active.get('goal')}\n"
+            f"Days left: {days} (ends {active.get('end_date')})\n"
+            f"Set by: {active.get('set_by_name', 'unknown')}\n"
+        )
+        text += f"Done so far: {', '.join(done_names)}." if done_names else "Nobody marked it done yet."
+        await ctx.send(embed=keepsake_embed("Deen prep", text))
+        return
+    if args[0].lower() == "set":
+        goal = " ".join(args[1:]).strip()
+        state = load_nikahprep()
+        status, entry = logic.set_nikahprep_goal(
+            state, ctx.author.id, ctx.author.display_name, goal, now_iso()
+        )
+        if status == "empty":
+            await ctx.send(embed=message_embed("Write the goal after !nikahprep set."))
+            return
+        if status == "active":
+            days = logic.nikahprep_days_left(entry, now_iso())
+            await ctx.send(embed=message_embed(
+                f"A goal is already running: {entry.get('goal')}\n"
+                f"{days} day(s) left. Cancel it with !nikahprep cancel to set a new one."
+            ))
+            return
+        save_nikahprep(state)
+        await ctx.send(embed=keepsake_embed(
+            "Deen prep",
+            f"Goal for the next 14 days: {entry['goal']}\n\n"
+            f"Runs until {entry['end_date']}. Mark your part done with !nikahprep done.",
+        ))
+        return
+    if args[0].lower() == "done":
+        state = load_nikahprep()
+        status, completed = logic.mark_nikahprep_done(
+            state, ctx.author.id, ctx.author.display_name, now_iso()
+        )
+        if status == "none":
+            await ctx.send(embed=message_embed("No goal is running. Set one with !nikahprep set."))
+            return
+        if status == "expired":
+            await ctx.send(embed=message_embed("The 14 days are up. Set a new goal with !nikahprep set."))
+            return
+        if status == "already":
+            await ctx.send(embed=message_embed("You already marked this one done. Waiting for the other person."))
+            return
+        save_nikahprep(state)
+        if completed is None:
+            await ctx.send(embed=keepsake_embed("Deen prep", "Marked done. Waiting for the other person to mark it too."))
+            return
+        await ctx.send(embed=keepsake_embed(
+            "Deen prep",
+            f"Goal complete: {completed.get('goal')}\n\nBoth of you did it.",
+        ))
+        return
+    if args[0].lower() == "cancel":
+        state = load_nikahprep()
+        if not logic.cancel_nikahprep(state):
+            await ctx.send(embed=message_embed("No goal is running."))
+            return
+        save_nikahprep(state)
+        await ctx.send(embed=keepsake_embed("Deen prep", "Cancelled. You can set a new goal now."))
+        return
+    await ctx.send(embed=message_embed("Use !nikahprep set <goal>, !nikahprep check, !nikahprep done, or !nikahprep cancel."))
+
+
+@bot.command(name="surah")
+async def surah_prefix(ctx: commands.Context, *args: str):
+    if not args or args[0].lower() == "list":
+        state = load_surah()
+        history = state.get("history", [])
+        active = state.get("active")
+        if not history and not active:
+            await ctx.send(embed=keepsake_embed("Surah challenge", "No challenges yet. Try !surah challenge Al-Ikhlas."))
+            return
+        parts = []
+        if active:
+            parts.append("Running now:\n" + logic.format_surah_challenge(active))
+        entries = sorted(history, key=lambda e: e.get("started_at") or "", reverse=True)
+        parts.extend(logic.format_surah_challenge(e) for e in entries[:PAGE_SIZE])
+        await ctx.send(embed=keepsake_embed("Surah challenge", "\n\n".join(parts)))
+        return
+    if args[0].lower() == "challenge":
+        name = " ".join(args[1:]).strip()
+        state = load_surah()
+        status, entry = logic.start_surah_challenge(
+            state, ctx.author.id, ctx.author.display_name, name, now_iso()
+        )
+        if status == "empty":
+            await ctx.send(embed=message_embed("Tell me which surah, e.g. !surah challenge Al-Ikhlas."))
+            return
+        if status == "active":
+            await ctx.send(embed=message_embed(
+                f"A challenge is already running: {entry.get('surah')}. Finish it with !surah done first."
+            ))
+            return
+        save_surah(state)
+        chapter = logic.quran_chapter_by_name(entry.get("surah") or "")
+        read_hint = f"\nRead it: !quran surah {chapter['name_simple']}" if chapter else ""
+        await ctx.send(embed=keepsake_embed(
+            "Surah challenge",
+            f"Memorise {entry['surah']} together.\n\n"
+            "Update your progress with !surah progress, and mark it done with !surah done."
+            + read_hint,
+        ))
+        return
+    if args[0].lower() == "progress":
+        if len(args) < 2 or not args[1].isdigit():
+            await ctx.send(embed=message_embed("Give me a whole number of verses: !surah progress 5."))
+            return
+        state = load_surah()
+        status, count = logic.update_surah_progress(
+            state, ctx.author.id, ctx.author.display_name, int(args[1])
+        )
+        if status == "none":
+            await ctx.send(embed=message_embed("No challenge is running. Start one with !surah challenge."))
+            return
+        if status == "bad":
+            await ctx.send(embed=message_embed("Give me a whole number of verses, 0 or more."))
+            return
+        save_surah(state)
+        await ctx.send(embed=keepsake_embed(
+            "Surah challenge",
+            f"Saved: {count} verse(s) learned for {state['active'].get('surah')}.",
+        ))
+        return
+    if args[0].lower() == "done":
+        state = load_surah()
+        status, completed = logic.mark_surah_done(
+            state, ctx.author.id, ctx.author.display_name, now_iso()
+        )
+        if status == "none":
+            await ctx.send(embed=message_embed("No challenge is running. Start one with !surah challenge."))
+            return
+        if status == "already":
+            await ctx.send(embed=message_embed("You already marked this one done. Waiting for the other person."))
+            return
+        save_surah(state)
+        if completed is None:
+            await ctx.send(embed=keepsake_embed("Surah challenge", "Marked done. Waiting for the other person to mark it too."))
+            return
+        await ctx.send(embed=keepsake_embed(
+            "Surah challenge",
+            f"Memorised: {completed.get('surah')}\n\nBoth of you did it.",
+        ))
+        return
+    await ctx.send(embed=message_embed("Use !surah challenge <surah>, !surah progress <verses>, !surah done, or !surah list."))
+
+
+# ---------------------------------------------------------------- Quran (Quran.com API v4)
+#
+# Everything here is fetched on demand from the Quran.com API v4
+# (api.quran.com, no key). The bot never embeds Quran text — only
+# surah names and verse counts live in logic.py, as metadata.
+# Responses are cached in data/quran_cache.json (verses for 30 days,
+# search for a day, random never). When Quran.com does not answer,
+# the bot says so plainly and never invents text.
+
+QURAN_NOT_ANSWERING = "Quran.com did not answer. Try again in a bit."
+QURAN_PAGE_SIZE = 5
+
+
+def _quran_verse_body(verse: dict, state: dict) -> str:
+    """Arabic, transliteration, translation, then where it sits and
+    links to listen and read more. One verse, one embed."""
+    tid = state.get("translation_id", 20)
+    name = logic.QURAN_TRANSLATIONS_EN.get(tid, "Saheeh International")
+    body = logic.format_quran_verse(verse)
+    meta = []
+    if verse.get("juz") is not None:
+        meta.append(f"Juz {verse['juz']}")
+    if verse.get("page") is not None:
+        meta.append(f"Page {verse['page']}")
+    meta.append(name)
+    body += "\n\n" + " · ".join(meta)
+    links = []
+    if verse.get("audio_url"):
+        links.append(f"[Listen]({verse['audio_url']})")
+    links.append(f"[Quran.com]({logic.quran_verse_url(verse['key'])})")
+    links.append(f"Tafsir: /quran tafsir {verse['key']}")
+    body += "\n" + " · ".join(links)
+    return body
+
+
+async def quran_verse_data(reference: str, state: dict) -> tuple[str | None, str]:
+    """(title, body) for one ayah, or (None, plain error)."""
+    key, error = logic.quran_validate_ref(reference)
+    if key is None:
+        return None, error or "Use a reference like 2:152."
+    tid = state.get("translation_id", 20)
+    payload = await fetch_quran(
+        f"/verses/by_key/{key}",
+        {
+            "translations": f"{tid},{logic.QURAN_TRANSLITERATION_ID}",
+            "audio": state.get("reciter_id", 1),
+            "fields": "text_uthmani",
+        },
+        cache_hours=24 * 30,
+    )
+    verse = logic.parse_quran_verse(payload, tid) if payload else None
+    if verse is None:
+        return None, QURAN_NOT_ANSWERING
+    chapter = logic.quran_chapter_by_number(verse["surah"])
+    title = f"{chapter['name_simple']} {verse['key']}" if chapter else verse["key"]
+    return title, _quran_verse_body(verse, state)
+
+
+async def quran_list_data(kind: str, number: str, page: int, state: dict) -> tuple[str | None, str]:
+    """(title, body) for a page of verses: a surah, a juz, or a
+    Mushaf page. Five verses at a time, never a wall of text."""
+    tid = state.get("translation_id", 20)
+    if kind == "chapter":
+        chapter = logic.quran_chapter_by_name(number)
+        if chapter is None:
+            return None, "No surah by that name or number. Try 36 or Ya-Sin."
+        total_verses = chapter["verses_count"]
+        path = f"/verses/by_chapter/{chapter['id']}"
+        title = (
+            f"{chapter['name_simple']} ({chapter['name_arabic']}) — "
+            f"{chapter['translated_name']} · {total_verses} verses · "
+            f"{chapter['revelation_place']}"
+        )
+        next_cmd = f"/quran surah {chapter['name_simple']}"
+    elif kind == "juz":
+        try:
+            juz = int(number)
+        except (TypeError, ValueError):
+            return None, "Juz is 1 to 30."
+        if not 1 <= juz <= 30:
+            return None, "Juz is 1 to 30."
+        total_verses = None
+        path = f"/verses/by_juz/{juz}"
+        title = f"Juz {juz}"
+        next_cmd = f"/quran juz {juz}"
+    else:  # Mushaf page
+        try:
+            mushaf = int(number)
+        except (TypeError, ValueError):
+            return None, "Mushaf pages are 1 to 604."
+        if not 1 <= mushaf <= logic.QURAN_TOTAL_PAGES:
+            return None, "Mushaf pages are 1 to 604."
+        total_verses = None
+        path = f"/verses/by_page/{mushaf}"
+        title = f"Mushaf page {mushaf}"
+        next_cmd = f"/quran page {mushaf}"
+    def _fetch(page_no: int):
+        return fetch_quran(
+            path,
+            {
+                "translations": f"{tid},{logic.QURAN_TRANSLITERATION_ID}",
+                "fields": "text_uthmani",
+                "per_page": QURAN_PAGE_SIZE,
+                "page": page_no,
+            },
+            cache_hours=24 * 30,
+        )
+
+    # Learn how many pages there are first (cached after the first
+    # call), so a page past the end lands on the last page instead
+    # of coming back empty.
+    total_pages = 1
+    if page > 1:
+        first = await _fetch(1)
+        _v, first_pagination = logic.parse_quran_verses(first, tid) if first else ([], None)
+        if first_pagination and first_pagination.get("total_pages"):
+            total_pages = first_pagination["total_pages"]
+        elif total_verses is not None:
+            total_pages = (total_verses + QURAN_PAGE_SIZE - 1) // QURAN_PAGE_SIZE
+        page, total_pages = logic.quran_paginate(total_pages, page)
+    payload = await _fetch(page)
+    verses, pagination = logic.parse_quran_verses(payload, tid) if payload else ([], None)
+    if not verses:
+        return None, QURAN_NOT_ANSWERING
+    if pagination and pagination.get("total_pages"):
+        total_pages = pagination["total_pages"]
+    elif total_verses is not None:
+        total_pages = (total_verses + QURAN_PAGE_SIZE - 1) // QURAN_PAGE_SIZE
+    elif pagination and pagination.get("total_records"):
+        total_pages = (pagination["total_records"] + QURAN_PAGE_SIZE - 1) // QURAN_PAGE_SIZE
+    page, total_pages = logic.quran_paginate(total_pages, page)
+    text, shown = logic.format_quran_verse_list(verses)
+    body = text
+    footer = f"Page {page} of {total_pages}"
+    if shown < len(verses):
+        footer += f" · showing {shown} of {len(verses)} here"
+    if page < total_pages:
+        footer += f" · Next: {next_cmd} {page + 1}"
+    body += f"\n\n{footer}"
+    return title, body
+
+
+async def quran_search_data(query: str, state: dict) -> tuple[str | None, str]:
+    """(title, body) for a word search across the Quran."""
+    query = (query or "").strip()
+    if not query:
+        return None, "Tell me what to search for, e.g. mercy."
+    payload = await fetch_quran(
+        "/search", {"q": query, "size": 5}, cache_hours=24
+    )
+    results, total = logic.parse_quran_search(payload) if payload else ([], 0)
+    if payload is None:
+        return None, QURAN_NOT_ANSWERING
+    if not results:
+        return f"Search: {query}", "No verses found for that. Try another word."
+    parts = []
+    for item in results:
+        lines = [f"[{item['key']}]({logic.quran_verse_url(item['key'])})"]
+        if item.get("arabic"):
+            lines.append(item["arabic"])
+        if item.get("translation"):
+            text = item["translation"]
+            if item.get("translation_name"):
+                text += f" — {item['translation_name']}"
+            lines.append(text)
+        parts.append("\n".join(lines))
+    body = "\n\n".join(parts)
+    body += f"\n\n{total} results in the Quran"
+    return f"Search: {query}", body
+
+
+async def quran_random_data(state: dict) -> tuple[str | None, str]:
+    """(title, body) for a random ayah. Never cached."""
+    tid = state.get("translation_id", 20)
+    payload = await fetch_quran(
+        "/verses/random",
+        {
+            "translations": f"{tid},{logic.QURAN_TRANSLITERATION_ID}",
+            "audio": state.get("reciter_id", 1),
+            "fields": "text_uthmani",
+        },
+    )
+    verse = logic.parse_quran_verse(payload, tid) if payload else None
+    if verse is None:
+        return None, QURAN_NOT_ANSWERING
+    return f"Random ayah — {verse['key']}", _quran_verse_body(verse, state)
+
+
+async def quran_audio_data(reference: str, reciter_value, state: dict) -> tuple[str | None, str]:
+    """(title, body) with a listen link for one ayah."""
+    key, error = logic.quran_validate_ref(reference)
+    if key is None:
+        return None, error or "Use a reference like 2:152."
+    if reciter_value is None or str(reciter_value).strip() == "":
+        rid = state.get("reciter_id", 1)
+    else:
+        rid = logic.quran_reciter_id(reciter_value)
+        if rid is None:
+            return None, "No reciter by that name. Try /quran reciters."
+    tid = state.get("translation_id", 20)
+    payload = await fetch_quran(
+        f"/verses/by_key/{key}",
+        {
+            "translations": f"{tid},{logic.QURAN_TRANSLITERATION_ID}",
+            "audio": rid,
+            "fields": "text_uthmani",
+        },
+        cache_hours=24 * 30,
+    )
+    verse = logic.parse_quran_verse(payload, tid) if payload else None
+    if verse is None or not verse.get("audio_url"):
+        return None, QURAN_NOT_ANSWERING
+    name = logic.QURAN_RECITERS.get(rid, "Reciter")
+    body = logic.format_quran_verse(verse)
+    body += f"\n\n[Listen — {name}]({verse['audio_url']})"
+    body += f"\n[Quran.com]({logic.quran_verse_url(key)})"
+    return f"Listen — {key}", body
+
+
+async def quran_tafsir_data(reference: str, source: str | None, state: dict) -> tuple[str | None, str]:
+    """(title, body) with a short tafsir excerpt for one ayah."""
+    key, error = logic.quran_validate_ref(reference)
+    if key is None:
+        return None, error or "Use a reference like 2:152."
+    if source is None or str(source).strip() == "":
+        tafsir_id = state.get("tafsir_id", 169)
+    else:
+        tafsir_id = logic.quran_tafsir_id(source)
+        if tafsir_id is None:
+            return None, "Tafsir is ibn-kathir or maarif."
+    tid = state.get("translation_id", 20)
+    payload = await fetch_quran(
+        f"/verses/by_key/{key}",
+        {
+            "translations": str(tid),
+            "tafsirs": tafsir_id,
+            "fields": "text_uthmani",
+        },
+        cache_hours=24 * 30,
+    )
+    name = logic.QURAN_TAFSIRS.get(tafsir_id, ("Tafsir", ""))[0]
+    text = logic.parse_quran_tafsir(payload, tafsir_id) if payload else None
+    link = logic.quran_tafsir_url(key, tafsir_id)
+    if text is None:
+        return (
+            f"Tafsir — {key} ({name})",
+            "No tafsir text came back from Quran.com for this ayah.\n\n"
+            f"Read it here: [Quran.com]({link})",
+        )
+    return (
+        f"Tafsir — {key} ({name})",
+        f"{text}\n\nRead more: [Quran.com]({link})",
+    )
+
+
+async def quran_words_data(reference: str, state: dict) -> tuple[str | None, str]:
+    """(title, body) with a word-by-word breakdown of one ayah."""
+    key, error = logic.quran_validate_ref(reference)
+    if key is None:
+        return None, error or "Use a reference like 2:152."
+    tid = state.get("translation_id", 20)
+    payload = await fetch_quran(
+        f"/verses/by_key/{key}",
+        {
+            "words": "true",
+            "word_fields": "text_uthmani,transliteration,translation",
+            "translations": str(tid),
+        },
+        cache_hours=24 * 30,
+    )
+    words = logic.parse_quran_verse_words(payload) if payload else []
+    if not words:
+        return None, QURAN_NOT_ANSWERING
+    shown = words[:12]
+    lines = []
+    for word in shown:
+        parts = [p for p in (word.get("arabic"), word.get("transliteration"), word.get("translation")) if p]
+        lines.append(" — ".join(parts))
+    body = "\n".join(lines)
+    body += f"\n\n{len(words)} words in this ayah"
+    if len(words) > len(shown):
+        body += f" · showing {len(shown)}"
+    body += f"\n[Quran.com]({logic.quran_verse_url(key)})"
+    return f"Word by word — {key}", body
+
+
+async def quran_info_data(surah_text: str, state: dict) -> tuple[str | None, str]:
+    """(title, body) with a surah's background: name, period of
+    revelation, subject and theme, from Quran.com's chapter info."""
+    chapter = logic.quran_chapter_by_name(surah_text)
+    if chapter is None:
+        return None, "No surah by that name or number. Try 36 or Ya-Sin."
+    title = f"{chapter['name_simple']} — {chapter['translated_name']}"
+    fallback = (
+        f"{chapter['name_simple']} ({chapter['name_arabic']}) — {chapter['translated_name']}. "
+        f"{chapter['verses_count']} verses, revealed in {chapter['revelation_place']}.\n"
+        f"[Quran.com]({logic.quran_chapter_url(chapter['id'])})"
+    )
+    payload = await fetch_quran(
+        f"/chapters/{chapter['id']}/info", {}, cache_hours=24 * 30
+    )
+    info = logic.parse_quran_chapter_info(payload) if payload else None
+    if info is None:
+        return title, fallback
+    body = ""
+    if info.get("short_text"):
+        body += info["short_text"]
+    if info.get("text"):
+        body += ("\n\n" if body else "") + logic.truncate_text(info["text"], 1200)
+    if info.get("source"):
+        body += f"\n\nSource: {info['source']}"
+    body += f"\n[Quran.com]({logic.quran_chapter_url(chapter['id'])})"
+    return title, body or fallback
+
+
+async def quran_daily_data(state: dict) -> tuple[str | None, str]:
+    """(title, body) for today's verse — deterministic from the
+    date, so both of you get the same verse all day."""
+    today = datetime.now(timezone.utc).date().isoformat()
+    key = logic.quran_daily_key(today)
+    if key is None:
+        return None, QURAN_NOT_ANSWERING
+    title, body = await quran_verse_data(key, state)
+    if title is None:
+        return None, body
+    return f"Verse of the day — {key}", body + "\n\nSame verse for both of you today."
+
+
+quran_group = app_commands.Group(name="quran", description="The Quran, from Quran.com")
+
+
+@quran_group.command(name="verse", description="One ayah: Arabic, transliteration and translation")
+@app_commands.describe(reference="Surah and ayah, e.g. 2:152")
+async def quran_verse_slash(interaction: discord.Interaction, reference: str):
+    await interaction.response.defer()
+    title, body = await quran_verse_data(reference, load_quran())
+    if title is None:
+        await interaction.followup.send(embed=message_embed(body), ephemeral=True)
+        return
+    await interaction.followup.send(embed=keepsake_embed(title, body))
+
+
+@quran_group.command(name="surah", description="Read a surah, five verses at a time")
+@app_commands.describe(surah="Surah number or name, e.g. 36 or Ya-Sin", page="Page of verses, 5 per page")
+async def quran_surah_slash(interaction: discord.Interaction, surah: str, page: int = 1):
+    await interaction.response.defer()
+    title, body = await quran_list_data("chapter", surah, page, load_quran())
+    if title is None:
+        await interaction.followup.send(embed=message_embed(body), ephemeral=True)
+        return
+    await interaction.followup.send(embed=keepsake_embed(title, body))
+
+
+@quran_group.command(name="search", description="Search the Quran by word")
+@app_commands.describe(query="A word or phrase, e.g. mercy")
+async def quran_search_slash(interaction: discord.Interaction, query: str):
+    await interaction.response.defer()
+    title, body = await quran_search_data(query, load_quran())
+    if title is None:
+        await interaction.followup.send(embed=message_embed(body), ephemeral=True)
+        return
+    await interaction.followup.send(embed=keepsake_embed(title, body))
+
+
+@quran_group.command(name="random", description="A random ayah")
+async def quran_random_slash(interaction: discord.Interaction):
+    await interaction.response.defer()
+    title, body = await quran_random_data(load_quran())
+    if title is None:
+        await interaction.followup.send(embed=message_embed(body), ephemeral=True)
+        return
+    await interaction.followup.send(embed=keepsake_embed(title, body))
+
+
+@quran_group.command(name="juz", description="Read a juz, five verses at a time")
+@app_commands.describe(number="Juz number, 1 to 30", page="Page of verses, 5 per page")
+async def quran_juz_slash(interaction: discord.Interaction, number: int, page: int = 1):
+    await interaction.response.defer()
+    title, body = await quran_list_data("juz", str(number), page, load_quran())
+    if title is None:
+        await interaction.followup.send(embed=message_embed(body), ephemeral=True)
+        return
+    await interaction.followup.send(embed=keepsake_embed(title, body))
+
+
+@quran_group.command(name="page", description="Read a Mushaf page, five verses at a time")
+@app_commands.describe(number="Mushaf page, 1 to 604", page="Page of verses, 5 per page")
+async def quran_page_slash(interaction: discord.Interaction, number: int, page: int = 1):
+    await interaction.response.defer()
+    title, body = await quran_list_data("page", str(number), page, load_quran())
+    if title is None:
+        await interaction.followup.send(embed=message_embed(body), ephemeral=True)
+        return
+    await interaction.followup.send(embed=keepsake_embed(title, body))
+
+
+@quran_group.command(name="audio", description="A listen link for one ayah")
+@app_commands.describe(reference="Surah and ayah, e.g. 2:152", reciter="Reciter name, e.g. Afasy — blank for your saved reciter")
+async def quran_audio_slash(interaction: discord.Interaction, reference: str, reciter: str | None = None):
+    await interaction.response.defer()
+    title, body = await quran_audio_data(reference, reciter, load_quran())
+    if title is None:
+        await interaction.followup.send(embed=message_embed(body), ephemeral=True)
+        return
+    await interaction.followup.send(embed=keepsake_embed(title, body))
+
+
+@quran_group.command(name="tafsir", description="A short tafsir excerpt for one ayah")
+@app_commands.describe(reference="Surah and ayah, e.g. 2:152", source="Which tafsir")
+@app_commands.choices(source=[
+    app_commands.Choice(name="Ibn Kathir (Abridged)", value="ibn-kathir"),
+    app_commands.Choice(name="Ma'arif al-Qur'an", value="maarif"),
+])
+async def quran_tafsir_slash(interaction: discord.Interaction, reference: str, source: str = "ibn-kathir"):
+    await interaction.response.defer()
+    title, body = await quran_tafsir_data(reference, source, load_quran())
+    if title is None:
+        await interaction.followup.send(embed=message_embed(body), ephemeral=True)
+        return
+    await interaction.followup.send(embed=keepsake_embed(title, body))
+
+
+@quran_group.command(name="words", description="One ayah, word by word")
+@app_commands.describe(reference="Surah and ayah, e.g. 2:152")
+async def quran_words_slash(interaction: discord.Interaction, reference: str):
+    await interaction.response.defer()
+    title, body = await quran_words_data(reference, load_quran())
+    if title is None:
+        await interaction.followup.send(embed=message_embed(body), ephemeral=True)
+        return
+    await interaction.followup.send(embed=keepsake_embed(title, body))
+
+
+@quran_group.command(name="info", description="A surah's background: name, revelation, theme")
+@app_commands.describe(surah="Surah number or name, e.g. 36 or Ya-Sin")
+async def quran_info_slash(interaction: discord.Interaction, surah: str):
+    await interaction.response.defer()
+    title, body = await quran_info_data(surah, load_quran())
+    if title is None:
+        await interaction.followup.send(embed=message_embed(body), ephemeral=True)
+        return
+    await interaction.followup.send(embed=keepsake_embed(title, body))
+
+
+@quran_group.command(name="daily", description="Today's verse — the same one for both of you")
+async def quran_daily_slash(interaction: discord.Interaction):
+    await interaction.response.defer()
+    title, body = await quran_daily_data(load_quran())
+    if title is None:
+        await interaction.followup.send(embed=message_embed(body), ephemeral=True)
+        return
+    await interaction.followup.send(embed=keepsake_embed(title, body))
+
+
+@quran_group.command(name="translation", description="Set the translation for Quran text")
+@app_commands.describe(name="Translation name, e.g. Saheeh International")
+async def quran_translation_slash(interaction: discord.Interaction, name: str):
+    state = load_quran()
+    if not logic.set_quran_translation(state, name):
+        options = ", ".join(logic.QURAN_TRANSLATIONS_EN.values())
+        await interaction.response.send_message(
+            embed=message_embed(f"No translation by that name. Try one of: {options}."),
+            ephemeral=True,
+        )
+        return
+    save_quran(state)
+    tid = state.get("translation_id", 20)
+    await interaction.response.send_message(
+        embed=message_embed(f"Translation is now {logic.QURAN_TRANSLATIONS_EN[tid]}."),
+        ephemeral=True,
+    )
+
+
+@quran_group.command(name="translations", description="The translations the bot can use")
+async def quran_translations_slash(interaction: discord.Interaction):
+    lines = [
+        f"{tid} — {name}" for tid, name in logic.QURAN_TRANSLATIONS_EN.items()
+    ]
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            "Translations",
+            "\n".join(lines)
+            + "\n\nSaheeh International is the default. Change it with "
+            "/quran translation <name>. Quran.com has many more in other "
+            "languages — ask for one and it can be added.",
+        ),
+        ephemeral=True,
+    )
+
+
+@quran_group.command(name="reciter", description="Set the reciter for Quran audio")
+@app_commands.describe(name="Reciter name, e.g. Afasy")
+async def quran_reciter_slash(interaction: discord.Interaction, name: str):
+    state = load_quran()
+    if not logic.set_quran_reciter(state, name):
+        await interaction.response.send_message(
+            embed=message_embed("No reciter by that name. Try /quran reciters."),
+            ephemeral=True,
+        )
+        return
+    save_quran(state)
+    rid = state.get("reciter_id", 1)
+    await interaction.response.send_message(
+        embed=message_embed(f"Reciter is now {logic.QURAN_RECITERS[rid]}."),
+        ephemeral=True,
+    )
+
+
+@quran_group.command(name="reciters", description="The reciters the bot can use")
+async def quran_reciters_slash(interaction: discord.Interaction):
+    lines = [
+        f"{rid} — {name}" for rid, name in logic.QURAN_RECITERS.items()
+    ]
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            "Reciters",
+            "\n".join(lines)
+            + "\n\nChange yours with /quran reciter <name>.",
+        ),
+        ephemeral=True,
+    )
+
+
+@quran_group.command(name="bookmark", description="Save a verse to return to")
+@app_commands.describe(reference="Surah and ayah, e.g. 2:152", note="A short note about why you saved it")
+async def quran_bookmark_slash(interaction: discord.Interaction, reference: str, note: str | None = None):
+    state = load_quran()
+    status, _entry = logic.add_quran_bookmark(
+        state, reference, note, interaction.user.id, interaction.user.display_name, now_iso()
+    )
+    if status == "bad":
+        await interaction.response.send_message(
+            embed=message_embed("Use a reference like 2:152."), ephemeral=True
+        )
+        return
+    if status == "already":
+        await interaction.response.send_message(
+            embed=message_embed("That verse is already bookmarked."), ephemeral=True
+        )
+        return
+    if status == "full":
+        await interaction.response.send_message(
+            embed=message_embed("You have 30 bookmarks already. Remove one first with /quran unbookmark."),
+            ephemeral=True,
+        )
+        return
+    save_quran(state)
+    await interaction.response.send_message(
+        embed=message_embed(f"Bookmarked {logic.quran_validate_ref(reference)[0]}."),
+        ephemeral=True,
+    )
+
+
+@quran_group.command(name="bookmarks", description="Your saved verses")
+async def quran_bookmarks_slash(interaction: discord.Interaction):
+    state = load_quran()
+    bookmarks = state.get("bookmarks", [])
+    if not bookmarks:
+        await interaction.response.send_message(
+            embed=keepsake_embed("Quran bookmarks", "No bookmarks yet. Save one with /quran bookmark 2:152."),
+            ephemeral=True,
+        )
+        return
+    lines = []
+    for entry in bookmarks[:PAGE_SIZE]:
+        lines.append(
+            f"[{logic.format_quran_bookmark(entry)}]({logic.quran_verse_url(entry.get('key', ''))})"
+        )
+    body = "\n".join(lines)
+    if len(bookmarks) > PAGE_SIZE:
+        body += f"\n\nShowing {PAGE_SIZE} of {len(bookmarks)}."
+    await interaction.response.send_message(
+        embed=keepsake_embed("Quran bookmarks", body), ephemeral=True
+    )
+
+
+@quran_group.command(name="unbookmark", description="Remove a saved verse")
+@app_commands.describe(reference="Surah and ayah, e.g. 2:152")
+async def quran_unbookmark_slash(interaction: discord.Interaction, reference: str):
+    state = load_quran()
+    if not logic.remove_quran_bookmark(state, reference):
+        await interaction.response.send_message(
+            embed=message_embed("That verse is not bookmarked, or the reference is not right."),
+            ephemeral=True,
+        )
+        return
+    save_quran(state)
+    await interaction.response.send_message(
+        embed=message_embed(f"Removed the bookmark for {logic.quran_validate_ref(reference)[0]}."),
+        ephemeral=True,
+    )
+
+
+@quran_group.command(name="plan", description="Quran in a Month: one juz a day for 30 days")
+@app_commands.describe(start="Start a new 30-day plan today")
+async def quran_plan_slash(interaction: discord.Interaction, start: bool = False):
+    state = load_quran()
+    today = datetime.now(timezone.utc).date().isoformat()
+    if start:
+        state["plan_start"] = today
+        save_quran(state)
+        await interaction.response.send_message(
+            embed=keepsake_embed(
+                "Quran in a Month",
+                "Starts today — Juz 1 today.\n\nOne juz a day for 30 days. "
+                "Check in with /quran plan, and read it with /quran juz 1.",
+            )
+        )
+        return
+    day, juz, finished = logic.quran_plan_day(state, today)
+    if day is None:
+        await interaction.response.send_message(
+            embed=keepsake_embed(
+                "Quran in a Month",
+                "No plan running. Start one with /quran plan start:true — "
+                "one juz a day for 30 days.",
+            ),
+            ephemeral=True,
+        )
+        return
+    if finished:
+        await interaction.response.send_message(
+            embed=keepsake_embed(
+                "Quran in a Month",
+                "You finished the 30 days. Start again with /quran plan start:true.",
+            )
+        )
+        return
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            "Quran in a Month",
+            f"Day {day} of 30 — Juz {juz} today.\n\nRead it with /quran juz {juz}.",
+        )
+    )
+
+
+bot.tree.add_command(quran_group)
+
+
+@bot.command(name="quran")
+async def quran_prefix(ctx: commands.Context, *args: str):
+    """!quran <what> — same as the /quran commands, in one prefix command."""
+    state = load_quran()
+    if not args:
+        await ctx.send(embed=message_embed(
+            "Use !quran verse 2:152, !quran surah 36, !quran search mercy, "
+            "!quran random, !quran juz 1, !quran page 1, !quran audio 2:152, "
+            "!quran tafsir 2:152, !quran words 2:152, !quran info 36, "
+            "!quran daily, !quran bookmark 2:152, !quran bookmarks, "
+            "!quran plan, or !quran translations."
+        ))
+        return
+    sub = args[0].lower()
+    rest = list(args[1:])
+
+    async def _send(title_body):
+        title, body = title_body
+        if title is None:
+            await ctx.send(embed=message_embed(body))
+        else:
+            await ctx.send(embed=keepsake_embed(title, body))
+
+    if sub == "verse" and rest:
+        await _send(await quran_verse_data(rest[0], state))
+    elif sub == "surah" and rest:
+        page = int(rest[1]) if len(rest) > 1 and rest[1].isdigit() else 1
+        await _send(await quran_list_data("chapter", rest[0], page, state))
+    elif sub == "search" and rest:
+        await _send(await quran_search_data(" ".join(rest), state))
+    elif sub == "random":
+        await _send(await quran_random_data(state))
+    elif sub == "juz" and rest:
+        page = int(rest[1]) if len(rest) > 1 and rest[1].isdigit() else 1
+        await _send(await quran_list_data("juz", rest[0], page, state))
+    elif sub == "page" and rest:
+        page = int(rest[1]) if len(rest) > 1 and rest[1].isdigit() else 1
+        await _send(await quran_list_data("page", rest[0], page, state))
+    elif sub == "audio" and rest:
+        await _send(await quran_audio_data(rest[0], " ".join(rest[1:]) or None, state))
+    elif sub == "tafsir" and rest:
+        await _send(await quran_tafsir_data(rest[0], rest[1] if len(rest) > 1 else None, state))
+    elif sub == "words" and rest:
+        await _send(await quran_words_data(rest[0], state))
+    elif sub == "info" and rest:
+        await _send(await quran_info_data(" ".join(rest), state))
+    elif sub == "daily":
+        await _send(await quran_daily_data(state))
+    elif sub == "translation" and rest:
+        if logic.set_quran_translation(state, " ".join(rest)):
+            save_quran(state)
+            await ctx.send(embed=message_embed(
+                f"Translation is now {logic.QURAN_TRANSLATIONS_EN[state['translation_id']]}."
+            ))
+        else:
+            options = ", ".join(logic.QURAN_TRANSLATIONS_EN.values())
+            await ctx.send(embed=message_embed(f"No translation by that name. Try one of: {options}."))
+    elif sub == "translations":
+        lines = [f"{tid} — {name}" for tid, name in logic.QURAN_TRANSLATIONS_EN.items()]
+        await ctx.send(embed=keepsake_embed(
+            "Translations",
+            "\n".join(lines) + "\n\nSaheeh International is the default. Change it with !quran translation <name>.",
+        ))
+    elif sub == "reciter" and rest:
+        if logic.set_quran_reciter(state, " ".join(rest)):
+            save_quran(state)
+            await ctx.send(embed=message_embed(
+                f"Reciter is now {logic.QURAN_RECITERS[state['reciter_id']]}."
+            ))
+        else:
+            await ctx.send(embed=message_embed("No reciter by that name. Try !quran reciters."))
+    elif sub == "reciters":
+        lines = [f"{rid} — {name}" for rid, name in logic.QURAN_RECITERS.items()]
+        await ctx.send(embed=keepsake_embed("Reciters", "\n".join(lines)))
+    elif sub == "bookmark" and rest:
+        status, _entry = logic.add_quran_bookmark(
+            state, rest[0], " ".join(rest[1:]), ctx.author.id, ctx.author.display_name, now_iso()
+        )
+        if status == "bad":
+            await ctx.send(embed=message_embed("Use a reference like 2:152."))
+        elif status == "already":
+            await ctx.send(embed=message_embed("That verse is already bookmarked."))
+        elif status == "full":
+            await ctx.send(embed=message_embed("You have 30 bookmarks already. Remove one first with !quran unbookmark."))
+        else:
+            save_quran(state)
+            await ctx.send(embed=message_embed(f"Bookmarked {logic.quran_validate_ref(rest[0])[0]}."))
+    elif sub == "bookmarks":
+        bookmarks = state.get("bookmarks", [])
+        if not bookmarks:
+            await ctx.send(embed=keepsake_embed("Quran bookmarks", "No bookmarks yet. Save one with !quran bookmark 2:152."))
+            return
+        lines = [
+            f"[{logic.format_quran_bookmark(e)}]({logic.quran_verse_url(e.get('key', ''))})"
+            for e in bookmarks[:PAGE_SIZE]
+        ]
+        body = "\n".join(lines)
+        if len(bookmarks) > PAGE_SIZE:
+            body += f"\n\nShowing {PAGE_SIZE} of {len(bookmarks)}."
+        await ctx.send(embed=keepsake_embed("Quran bookmarks", body))
+    elif sub == "unbookmark" and rest:
+        if logic.remove_quran_bookmark(state, rest[0]):
+            save_quran(state)
+            await ctx.send(embed=message_embed(f"Removed the bookmark for {logic.quran_validate_ref(rest[0])[0]}."))
+        else:
+            await ctx.send(embed=message_embed("That verse is not bookmarked, or the reference is not right."))
+    elif sub == "plan":
+        today = datetime.now(timezone.utc).date().isoformat()
+        if rest and rest[0].lower() == "start":
+            state["plan_start"] = today
+            save_quran(state)
+            await ctx.send(embed=keepsake_embed(
+                "Quran in a Month",
+                "Starts today — Juz 1 today.\n\nOne juz a day for 30 days. "
+                "Check in with !quran plan, and read it with !quran juz 1.",
+            ))
+            return
+        day, juz, finished = logic.quran_plan_day(state, today)
+        if day is None:
+            await ctx.send(embed=keepsake_embed(
+                "Quran in a Month",
+                "No plan running. Start one with !quran plan start — one juz a day for 30 days.",
+            ))
+        elif finished:
+            await ctx.send(embed=keepsake_embed(
+                "Quran in a Month",
+                "You finished the 30 days. Start again with !quran plan start.",
+            ))
+        else:
+            await ctx.send(embed=keepsake_embed(
+                "Quran in a Month",
+                f"Day {day} of 30 — Juz {juz} today.\n\nRead it with !quran juz {juz}.",
+            ))
+    else:
+        await ctx.send(embed=message_embed(
+            "Use !quran verse 2:152, !quran surah 36, !quran search mercy, "
+            "!quran random, !quran juz 1, !quran page 1, !quran audio 2:152, "
+            "!quran tafsir 2:152, !quran words 2:152, !quran info 36, "
+            "!quran daily, !quran bookmark 2:152, !quran bookmarks, "
+            "!quran plan, or !quran translations."
+        ))
+
+
+# ---------------------------------------------------------------- main
+
+if __name__ == "__main__":
+    if not TOKEN:
+        raise SystemExit("Missing DISCORD_TOKEN. Set it in Railway variables, or in a local .env file.")
+    bot.run(TOKEN)
