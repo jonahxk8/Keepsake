@@ -1062,6 +1062,23 @@ async def adhan_loop() -> None:
     await adhan_check_once()
 
 
+def log_voice_readiness() -> None:
+    """Print one startup line: ffmpeg / opus / nacl. This is how
+    we confirm from Railway logs whether PyNaCl is actually
+    installed on the host — the live ,quran join failure only
+    showed the exception class in Discord. Never raises: a
+    logging failure must not break startup."""
+    try:
+        import importlib.util
+        ffmpeg = "yes" if shutil.which("ffmpeg") else "no"
+        voice_ensure_opus()
+        opus = "yes" if discord.opus.is_loaded() else "no"
+        nacl = "yes" if importlib.util.find_spec("nacl") is not None else "no"
+        print(f"Voice ready: ffmpeg={ffmpeg} opus={opus} nacl={nacl}")
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------- bot
 
 class KeepsakeBot(commands.Bot):
@@ -1106,6 +1123,9 @@ class KeepsakeBot(commands.Bot):
         if not adhan_loop.is_running():
             adhan_loop.start()
         asyncio.create_task(adhan_check_once())
+        # Voice: one startup line so Railway logs show whether
+        # ffmpeg, opus and PyNaCl are actually on this host.
+        log_voice_readiness()
         synced = await self.tree.sync()
         print(f"Synced {len(synced)} slash commands")
 
@@ -4863,6 +4883,21 @@ async def fetch_quran_recitation(surah_text, from_ayah, to_ayah, reciter_id) -> 
     return queue, None
 
 
+def voice_error_detail(exc: Exception) -> str:
+    """'RuntimeError: PyNaCl library is not installed.' — the
+    exception class plus its message, so the user sees the
+    reason in Discord instead of only the class. Class only
+    when the message is empty. Capped at ~120 chars and kept to
+    one line, so a weird traceback line cannot flood the
+    channel."""
+    message = str(exc).replace("\n", " ").replace("\r", " ").strip()
+    if not message:
+        return type(exc).__name__
+    if len(message) > 120:
+        message = message[:117] + "..."
+    return f"{type(exc).__name__}: {message}"
+
+
 async def voice_join(member, guild) -> tuple[object | None, str | None]:
     """Join the voice channel a member is in. Returns
     (voice_client, None), or (None, plain error). Checks the
@@ -4889,18 +4924,21 @@ async def voice_join(member, guild) -> tuple[object | None, str | None]:
         try:
             await existing.move_to(channel)
         except Exception as exc:
-            return None, f"I could not move to that voice channel ({type(exc).__name__})."
+            return None, f"I could not move to that voice channel ({voice_error_detail(exc)})."
         return existing, None
     try:
         return await channel.connect(), None
     except Exception as exc:
         # channel.connect() can fail with things that are NOT
         # discord.DiscordException — e.g. asyncio.TimeoutError on
-        # the voice handshake. Catching only DiscordException let
+        # the voice handshake, or RuntimeError("PyNaCl library
+        # is not installed."). Catching only DiscordException let
         # those escape to the generic error handler, which is how
         # ,quran join answered "Something went wrong." with no
-        # reason at all. Say plainly what happened instead.
-        return None, f"I could not join that voice channel ({type(exc).__name__}). Check I have Connect and Speak there."
+        # reason at all. Say plainly what happened instead — the
+        # class AND its message, so the cause is visible in
+        # Discord without digging through Railway logs.
+        return None, f"I could not join that voice channel ({voice_error_detail(exc)}). Check I have Connect and Speak there."
 
 
 def _voice_after(guild_id: int, generation: str) -> None:

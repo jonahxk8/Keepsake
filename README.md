@@ -383,6 +383,18 @@ Developer Portal. If it still fails, the full error is in
 the Railway logs now — the bot prints it there instead of
 swallowing it.
 
+**If joining says RuntimeError:** the message in Discord now
+names the cause. If it says "PyNaCl library is not
+installed", Railway did not install PyNaCl from
+`requirements.txt`. The fix is a fresh deploy from the GitHub
+push — Deployments → Redeploy does NOT rebuild the image, so
+it will not pick up the missing package; push the new version
+to GitHub (or start a fresh deploy from the repo) and check
+the Deployments build log shows PyNaCl being installed. The
+bot also prints one line at startup in the Railway logs —
+"Voice ready: ffmpeg=yes opus=yes nacl=yes" — which shows
+directly whether ffmpeg, opus and PyNaCl are on the host.
+
 ## Auto-setup — one command
 
 ```

@@ -25,6 +25,8 @@ Run: PYTHONPATH=/tmp/discord-pkgs python -m unittest discover -s tests -v
 """
 
 import asyncio
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -369,6 +371,96 @@ class TestVoiceJoin(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(vc)
         self.assertIn("could not move", error)
         self.assertIn("TimeoutError", error)
+
+    async def test_connect_runtime_error_includes_its_message(self):
+        # The live v9 failure: ,quran join answered only
+        # "(RuntimeError)" — the message ("PyNaCl library is
+        # not installed.") is the diagnosis, and it was hidden.
+        # The user-facing error must carry it.
+        channel = FakeVoiceChannel(connect_error=RuntimeError("PyNaCl library is not installed."))
+        vc, error = await bot.voice_join(self._member(channel), self._guild())
+        self.assertIsNone(vc)
+        self.assertIn("could not join", error)
+        self.assertIn("RuntimeError: PyNaCl library is not installed.", error)
+
+    async def test_connect_empty_message_is_class_only(self):
+        channel = FakeVoiceChannel(connect_error=RuntimeError())
+        vc, error = await bot.voice_join(self._member(channel), self._guild())
+        self.assertIsNone(vc)
+        self.assertIn("could not join that voice channel (RuntimeError).", error)
+
+    async def test_move_error_includes_its_message(self):
+        old_channel = FakeVoiceChannel("old")
+        new_channel = FakeVoiceChannel("new")
+        existing = FakeVoiceClient(old_channel)
+        existing.move_error = RuntimeError("already connecting")
+        vc, error = await bot.voice_join(self._member(new_channel), self._guild(existing))
+        self.assertIsNone(vc)
+        self.assertIn("could not move", error)
+        self.assertIn("RuntimeError: already connecting", error)
+
+    async def test_long_error_message_is_capped(self):
+        channel = FakeVoiceChannel(connect_error=RuntimeError("x" * 200))
+        vc, error = await bot.voice_join(self._member(channel), self._guild())
+        self.assertIsNone(vc)
+        self.assertIn("could not join", error)
+        self.assertNotIn("x" * 121, error)
+        self.assertIn("...", error)
+
+
+class TestVoiceErrorDetail(unittest.TestCase):
+    def test_class_and_message(self):
+        self.assertEqual(
+            bot.voice_error_detail(RuntimeError("PyNaCl library is not installed.")),
+            "RuntimeError: PyNaCl library is not installed.",
+        )
+
+    def test_empty_message_is_class_only(self):
+        self.assertEqual(bot.voice_error_detail(RuntimeError()), "RuntimeError")
+
+    def test_long_message_is_capped_at_about_120_chars(self):
+        detail = bot.voice_error_detail(RuntimeError("y" * 200))
+        self.assertTrue(detail.startswith("RuntimeError: "))
+        self.assertLessEqual(len(detail), len("RuntimeError: ") + 120)
+        self.assertTrue(detail.endswith("..."))
+
+    def test_newlines_are_flattened(self):
+        detail = bot.voice_error_detail(RuntimeError("first\nsecond"))
+        self.assertNotIn("\n", detail)
+        self.assertIn("first second", detail)
+
+
+class TestVoiceReadinessLog(unittest.TestCase):
+    def _run_log(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            bot.log_voice_readiness()
+        return out.getvalue()
+
+    def test_all_missing_prints_without_raising(self):
+        # Host with no ffmpeg, no opus, no nacl at all — the
+        # line still prints, and nothing raises.
+        with mock.patch.object(bot.shutil, "which", return_value=None), \
+                mock.patch.object(bot, "voice_ensure_opus", return_value="opus missing"), \
+                mock.patch.object(bot.discord.opus, "is_loaded", return_value=False), \
+                mock.patch("importlib.util.find_spec", return_value=None):
+            printed = self._run_log()
+        self.assertIn("Voice ready: ffmpeg=no opus=no nacl=no", printed)
+
+    def test_all_present_prints_yes(self):
+        with mock.patch.object(bot.shutil, "which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch.object(bot, "voice_ensure_opus", return_value=None), \
+                mock.patch.object(bot.discord.opus, "is_loaded", return_value=True), \
+                mock.patch("importlib.util.find_spec", return_value=object()):
+            printed = self._run_log()
+        self.assertIn("Voice ready: ffmpeg=yes opus=yes nacl=yes", printed)
+
+    def test_a_failing_check_never_breaks_startup(self):
+        # Even if a check itself throws, the log function swallows
+        # it — startup must never die on a log line.
+        with mock.patch.object(bot.shutil, "which", side_effect=RuntimeError("boom")):
+            printed = self._run_log()
+        self.assertEqual(printed, "")
 
 
 class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
