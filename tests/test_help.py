@@ -3,12 +3,14 @@ Discord, no token needed.
 
 Two things are covered here:
 
-1. Prefixes: every prefix command works with BOTH `!` and `,`
-   (like Wild), and `!` still works. The on_message guards that
-   keep commands out of the dua list / reading lines / pot replies
-   must treat both prefixes as commands.
+1. Prefixes: only `,` works as a prefix now — `!` is not a
+   prefix any more, and a message starting with `!` is ordinary
+   text. The on_message guards that keep commands out of the dua
+   list / reading lines / pot replies must treat only `,` as a
+   command. Prefix commands are case-insensitive, so `,Quran`
+   works just like `,quran`.
 
-2. Paged help, redesigned: /help (and !help / ,help) opens on
+2. Paged help, redesigned: /help (and ,help) opens on
    the category list — the index has NO Prev / Next, only the
    category select. Pick a category and it has Prev / Next to
    flip through that category's pages, 10 commands per page,
@@ -69,27 +71,28 @@ def slash_command_names():
 
 
 class TestPrefixes(unittest.TestCase):
-    def test_both_prefixes_listed(self):
-        self.assertIn("!", logic.COMMAND_PREFIXES)
-        self.assertIn(",", logic.COMMAND_PREFIXES)
+    def test_only_comma_prefix_listed(self):
+        # Only `,` is a prefix now — `!` is not one any more.
+        self.assertEqual(logic.COMMAND_PREFIXES, (",",))
 
-    def test_bot_uses_both_prefixes(self):
-        self.assertIn("!", bot.bot.command_prefix)
-        self.assertIn(",", bot.bot.command_prefix)
+    def test_bot_uses_only_comma_prefix(self):
+        self.assertEqual(bot.bot.command_prefix, [","])
 
     def test_is_command_message(self):
-        self.assertTrue(logic.is_command_message("!vault list"))
         self.assertTrue(logic.is_command_message(",vault list"))
-        self.assertTrue(logic.is_command_message("  !help"))
+        self.assertTrue(logic.is_command_message("  ,help"))
         self.assertTrue(logic.is_command_message(",help"))
+        # A `!` message is ordinary text now, not a command.
+        self.assertFalse(logic.is_command_message("!vault list"))
+        self.assertFalse(logic.is_command_message("!help"))
         self.assertFalse(logic.is_command_message("vault list"))
         self.assertFalse(logic.is_command_message("hello"))
         self.assertFalse(logic.is_command_message(""))
         self.assertFalse(logic.is_command_message(None))
 
     def test_prefix_command_names_unchanged(self):
-        # `!` must not break: the same 30 prefix commands as before,
-        # now reachable under `,` too.
+        # The same 30 prefix commands as before, now reachable
+        # under `,` only.
         self.assertEqual(
             {c.name for c in bot.bot.commands},
             {
@@ -103,12 +106,23 @@ class TestPrefixes(unittest.TestCase):
         )
 
     def test_prefixes_resolve_to_the_same_help(self):
-        # The help command is one command; both prefixes reach it.
-        # discord.py resolves a prefix command by stripping the
-        # prefix, so the command object found under "," is the same
-        # one found under "!".
+        # The help command is one command, reached under `,`.
         self.assertIn("help", {c.name for c in bot.bot.commands})
         self.assertEqual(bot.bot.command_prefix, list(logic.COMMAND_PREFIXES))
+
+    def test_prefix_commands_are_case_insensitive(self):
+        # ,Quran join failed live because command names were
+        # case-sensitive. With case_insensitive=True, any case
+        # resolves to the same command — for every prefix command,
+        # not just quran.
+        self.assertTrue(bot.bot.case_insensitive)
+        for typed in ("Quran", "QURAN", "quran", "VAULT", "Vault", "Help", "HELP"):
+            self.assertIsNotNone(
+                bot.bot.get_command(typed),
+                f"{typed!r} did not resolve to a command",
+            )
+        self.assertIs(bot.bot.get_command("Quran"), bot.bot.get_command("quran"))
+        self.assertIs(bot.bot.get_command("VAULT"), bot.bot.get_command("vault"))
 
 
 class TestHelpCategories(unittest.TestCase):
@@ -210,13 +224,11 @@ class TestHelpCategories(unittest.TestCase):
                         line.startswith(prefix),
                         f"{flavour} line does not start with {prefix!r}: {line!r}",
                     )
-        # Slash help never mentions the other two prefixes.
+        # Slash help never mentions the comma form.
         _t, desc = logic.help_render_category("/", "memories", 0, True)
         self.assertNotIn(",vault", desc)
-        self.assertNotIn("!vault", desc)
-        _t, desc = logic.help_render_category("!", "memories", 0, True)
-        self.assertNotIn("/vault", desc)
-        self.assertNotIn(",vault", desc)
+        # And there are only two flavours now — no "bang".
+        self.assertEqual(set(logic.HELP_FLAVOURS), {"slash", "comma"})
 
     def test_navigation_wraps_within_category(self):
         # Next past the last page of a category wraps to its first
@@ -313,7 +325,10 @@ class TestHelpButtons(unittest.TestCase):
         self.assertTrue(logic.is_recognised_button_custom_id("keepsake_help_jump"))
         self.assertTrue(logic.is_recognised_button_custom_id("keepsake_help_prev:comma"))
         self.assertTrue(logic.is_recognised_button_custom_id("keepsake_help_next:slash"))
-        self.assertTrue(logic.is_recognised_button_custom_id("keepsake_help_jump:bang"))
+        # The old "bang" flavour is gone — its ids are not
+        # recognised any more.
+        self.assertFalse(logic.is_recognised_button_custom_id("keepsake_help_jump:bang"))
+        self.assertFalse(logic.is_recognised_button_custom_id("keepsake_help_next:bang"))
         self.assertTrue(logic.is_recognised_button_custom_id("keepsake_open:abc-123"))
         self.assertTrue(logic.is_recognised_button_custom_id("keepsake_dua_open:abc-123"))
         self.assertFalse(logic.is_recognised_button_custom_id("wild_help:1"))

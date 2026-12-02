@@ -33,17 +33,16 @@ Features (twenty-four now, plus auto-setup):
       the 500-ideas list; both of you have to do it.
   24. Game Pot — one command draws a random game for two from the
       500-ideas list; both of you have to do it.
-  25. Paged help — /help (or !help, ,help) opens on the category
+  25. Paged help — /help (or ,help) opens on the category
       list, with only the category menu. Pick a category and flip
       through its pages of 10 with Prev / Next. Each help shows
       only the form it was opened with (,help shows only ,
       commands), and Setup is only shown to the server owner in
-      ,help. Both ! and , work as prefixes for every command,
-      like Wild.
+      ,help. Only , works as a prefix for every command.      is not a prefix any more.
   26. Adhan DMs — prayer-time pings go to the channel and to your
       DMs, so you get the reminder either way.
 
-Setup is one command: /setup (or !setup, ,setup). It creates the category
+Setup is one command: /setup (or ,setup). It creates the category
 "Our Memories" with #memories, #journal, #letters and #love-notes, reusing any
 that already exist. No channel IDs or config to fill in by hand.
 
@@ -58,6 +57,8 @@ import io
 import json
 import os
 import shutil
+import sys
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -460,6 +461,11 @@ class LetterView(discord.ui.View):
     timeout=None + a fixed custom_id per letter makes the button keep
     working after a restart, as long as the view is re-registered in
     setup_hook (see KeepsakeBot).
+
+    Opening is permanent: the recipient's tap edits the sealed
+    message in place to show the full letter, and the Open button
+    goes away. The letter then stays in the channel forever — the
+    seal is about who can open it, not secrecy after opening.
     """
 
     def __init__(self, letter_id: str):
@@ -490,7 +496,13 @@ class LetterView(discord.ui.View):
         if letter.get("photo_message_id"):
             description += f"\n\nPhoto message: {letter['photo_message_id']}"
         embed = keepsake_embed(f"Letter from {letter.get('author_name', 'unknown')}", description)
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        # The reveal is the edit itself: the sealed message becomes
+        # the full letter in the channel, the Open button goes away
+        # (view=None), and it stays there forever. No ephemeral copy.
+        # Re-tapping an already-opened letter just re-shows the same
+        # embed — the button is gone from the message, so in practice
+        # there is nothing left to tap.
+        await interaction.response.edit_message(embed=embed, view=None)
 
 
 def letter_sealed_embed(letter: dict) -> discord.Embed:
@@ -510,7 +522,10 @@ class DuaView(discord.ui.View):
     """Persistent 'Open' button for a sealed dua.
 
     Same pattern as LetterView, except only the recipient — never
-    the person who wrote it — can open it.
+    the person who wrote it — can open it. Opening is permanent:
+    the recipient's tap edits the sealed message in place to show
+    the full dua, the Open button goes away, and it stays in the
+    channel forever.
     """
 
     def __init__(self, dua_id: str):
@@ -539,7 +554,9 @@ class DuaView(discord.ui.View):
         text = dua.get("text", "")
         description = text if len(text) <= 4000 else text[:3997] + "..."
         embed = keepsake_embed(f"A dua from {dua.get('author_name', 'unknown')}", description)
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        # Same as letters: the reveal is the edit itself, the Open
+        # button goes away, and the dua stays in the channel.
+        await interaction.response.edit_message(embed=embed, view=None)
 
 
 def dua_sealed_embed(dua: dict) -> discord.Embed:
@@ -562,8 +579,8 @@ def dua_sealed_embed(dua: dict) -> discord.Embed:
 # embed footer ("Memories — page 1 of 2" / "All categories"), so a
 # view re-registered after a restart still knows where it is.
 #
-# The flavour (which prefix the help was opened with: "slash",
-# "bang" or "comma") is baked into every custom_id, e.g.
+# The flavour (which prefix the help was opened with: "slash"
+# or "comma") is baked into every custom_id, e.g.
 # "keepsake_help_next:comma", so after a restart the pager still
 # renders in that form. The index view has NO Prev / Next — only
 # the category select. Inside a category the view has Prev / Next
@@ -595,7 +612,7 @@ def dua_sealed_embed(dua: dict) -> discord.Embed:
 
 def _help_show_setup(flavour: str, interaction: discord.Interaction) -> bool:
     """Whether this help shows Setup. Only the server owner sees
-    it in ,help; /help and !help show it to everyone, as before.
+    it in ,help; /help shows it to everyone, as before.
     In DMs there is no owner, so it is hidden."""
     if flavour != "comma":
         return True
@@ -694,8 +711,8 @@ def help_embed(flavour: str = "comma", category: str = "index", page: int = 0, s
     """One page of help as a colourless embed. The footer carries
     where it is ("All categories" / "Memories — page 1 of 2") so
     the pager can find it again after a restart. The flavour
-    decides which form the commands show in: "," for ,help, "!"
-    for !help, "/" for /help."""
+    decides which form the commands show in: "," for ,help,
+    "/" for /help."""
     prefix = logic.HELP_FLAVOURS.get(flavour, ",")
     if category == "index":
         title, description = logic.help_render_index(prefix, show_setup)
@@ -1059,7 +1076,7 @@ class KeepsakeBot(commands.Bot):
                 self.add_view(DuaView(str(dua.get("id"))))
         # Paged help: re-register the persistent pager so the
         # category menu and Prev / Next keep working after a
-        # restart. One nav view per flavour (slash / bang / comma)
+        # restart. One nav view per flavour (slash / comma)
         # — the index view shares the jump menu's custom_id with
         # the nav view and the jump callback is identical, so the
         # nav registration covers index messages too. The view is
@@ -1093,7 +1110,7 @@ class KeepsakeBot(commands.Bot):
         print(f"Synced {len(synced)} slash commands")
 
 
-bot = KeepsakeBot(command_prefix=list(logic.COMMAND_PREFIXES), intents=intents, help_command=None)
+bot = KeepsakeBot(command_prefix=list(logic.COMMAND_PREFIXES), intents=intents, help_command=None, case_insensitive=True)
 
 
 @bot.event
@@ -1197,7 +1214,7 @@ async def on_message(message: discord.Message):
         if added_pet:
             save_pets(pets)
     # Dua List: any dua posted in #dua-list is saved to the shared
-    # list automatically. Commands (starting with !) are not duas.
+    # list automatically. Commands (starting with ,) are not duas.
     dua_channel = dua_list_channel(message.guild)
     if (
         dua_channel is not None
@@ -1325,7 +1342,12 @@ async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
 async def on_command_error(ctx: commands.Context, error: Exception):
     if isinstance(error, commands.CommandNotFound):
         return
-    await ctx.send(embed=message_embed("Something went wrong. Try again, or run /help."), delete_after=15)
+    # Log the full traceback to stdout (Railway logs) BEFORE
+    # answering — a swallowed exception with no log is how the
+    # ,quran join failure stayed undiagnosed. The user still
+    # only sees the short message below.
+    traceback.print_exception(type(error), error, error.__traceback__, file=sys.stdout)
+    await ctx.send(embed=message_embed("Something went wrong. Try again, or run /help."))
 
 
 # ---------------------------------------------------------------- shared helpers
@@ -1418,7 +1440,7 @@ async def setup_slash(interaction: discord.Interaction):
             ephemeral=True,
         )
         return
-    await interaction.response.defer(ephemeral=True)
+    await interaction.response.defer()
     try:
         result = await do_setup(interaction.guild)
     except discord.Forbidden:
@@ -1446,7 +1468,6 @@ async def setup_slash(interaction: discord.Interaction):
             f"Shared duas live in {channels['duas'].mention}\n\n"
             "Try it: post a photo in #memories, then run /vault list.",
         ),
-        ephemeral=True,
     )
 
 
@@ -1455,7 +1476,6 @@ async def help_slash(interaction: discord.Interaction):
     await interaction.response.send_message(
         embed=help_embed("slash", "index", 0, True),
         view=HelpView("slash", with_nav=False, show_setup=True),
-        ephemeral=True,
     )
 
 
@@ -1473,7 +1493,7 @@ async def vault_list_slash(interaction: discord.Interaction, month: str | None =
     month = logic.parse_month_input(month) if month else None
     title, description = vault_list_text(load_memories(), month)
     await interaction.response.send_message(
-        embed=keepsake_embed(title, description), ephemeral=True
+        embed=keepsake_embed(title, description)
     )
 
 
@@ -1482,7 +1502,7 @@ async def vault_list_slash(interaction: discord.Interaction, month: str | None =
 async def vault_search_slash(interaction: discord.Interaction, query: str):
     title, description = search_text(load_memories(), query)
     await interaction.response.send_message(
-        embed=keepsake_embed(title, description), ephemeral=True
+        embed=keepsake_embed(title, description)
     )
 
 
@@ -1540,7 +1560,6 @@ async def journal_add_slash(
     save_journal(notes)
     await interaction.response.send_message(
         embed=keepsake_embed("Note saved", f"Saved on the photo from {target.author.display_name}."),
-        ephemeral=True,
     )
 
 
@@ -1566,7 +1585,6 @@ async def journal_view_slash(
     if not notes:
         await interaction.response.send_message(
             embed=keepsake_embed("Journal", "No notes on that photo yet."),
-            ephemeral=True,
         )
         return
     lines = [
@@ -1574,7 +1592,7 @@ async def journal_view_slash(
         for n in notes
     ]
     await interaction.response.send_message(
-        embed=keepsake_embed("Journal", "\n".join(lines)), ephemeral=True
+        embed=keepsake_embed("Journal", "\n".join(lines))
     )
 
 
@@ -1588,7 +1606,7 @@ bot.tree.add_command(journal_group)
 async def find_slash(interaction: discord.Interaction, query: str):
     title, description = search_text(load_memories(), query)
     await interaction.response.send_message(
-        embed=keepsake_embed(title, description), ephemeral=True
+        embed=keepsake_embed(title, description)
     )
 
 
@@ -1648,7 +1666,6 @@ async def backup_slash(interaction: discord.Interaction):
             "Photos live in Discord and in the bot's saved list. "
             "Run /export to download a month as a file.",
         ),
-        ephemeral=True,
     )
 
 
@@ -1673,7 +1690,6 @@ async def export_slash(interaction: discord.Interaction, month: str | None = Non
             discord.File(io.BytesIO(text.encode("utf-8")), filename=f"keepsake-{month}.txt"),
             discord.File(io.BytesIO(payload.encode("utf-8")), filename=f"keepsake-{month}.json"),
         ],
-        ephemeral=True,
     )
 
 
@@ -1726,7 +1742,6 @@ async def letter_write_slash(
         return
     await interaction.response.send_message(
         embed=keepsake_embed("Letter sealed", "Posted as a sealed letter. Only the two of you can open it."),
-        ephemeral=True,
     )
 
 
@@ -1739,7 +1754,6 @@ async def letters_slash(interaction: discord.Interaction):
     if not letters:
         await interaction.response.send_message(
             embed=keepsake_embed("Letters", "No letters yet. Try /letter write."),
-            ephemeral=True,
         )
         return
     letters_sorted = sorted(letters, key=lambda x: x.get("created_at") or "", reverse=True)
@@ -1753,7 +1767,7 @@ async def letters_slash(interaction: discord.Interaction):
     if len(letters) > PAGE_SIZE:
         description += f"\n\nShowing {PAGE_SIZE} of {len(letters)}."
     await interaction.response.send_message(
-        embed=keepsake_embed("Letters", description), ephemeral=True
+        embed=keepsake_embed("Letters", description)
     )
 
 
@@ -1802,13 +1816,13 @@ async def pick_handler(
         return
     if not logic.pick_ready(session):
         await interaction.response.send_message(
-            embed=waiting_embed(session, kind_label), ephemeral=True
+            embed=waiting_embed(session, kind_label)
         )
         return
     picked = logic.random_pick(session)
     if picked is None:
         await interaction.response.send_message(
-            embed=waiting_embed(session, kind_label), ephemeral=True
+            embed=waiting_embed(session, kind_label)
         )
         return
     entrants = [e.get("user_name", "unknown") for e in logic.pick_entrants(session)]
@@ -1834,7 +1848,6 @@ async def datenight_add_slash(interaction: discord.Interaction, idea: str):
     save_dates(session)
     await interaction.response.send_message(
         embed=keepsake_embed("Date night", f"Added: {idea.strip()}"),
-        ephemeral=True,
     )
 
 
@@ -1842,7 +1855,7 @@ async def datenight_add_slash(interaction: discord.Interaction, idea: str):
 async def datenight_list_slash(interaction: discord.Interaction):
     title, description = pick_list_text(load_dates(), "Date night")
     await interaction.response.send_message(
-        embed=keepsake_embed(title, description), ephemeral=True
+        embed=keepsake_embed(title, description)
     )
 
 
@@ -1870,7 +1883,6 @@ async def movienight_add_slash(interaction: discord.Interaction, title: str):
     save_movies(session)
     await interaction.response.send_message(
         embed=keepsake_embed("Movie night", f"Added: {title.strip()}"),
-        ephemeral=True,
     )
 
 
@@ -1878,7 +1890,7 @@ async def movienight_add_slash(interaction: discord.Interaction, title: str):
 async def movienight_list_slash(interaction: discord.Interaction):
     title, description = pick_list_text(load_movies(), "Movie night")
     await interaction.response.send_message(
-        embed=keepsake_embed(title, description), ephemeral=True
+        embed=keepsake_embed(title, description)
     )
 
 
@@ -1908,7 +1920,6 @@ async def movienight_rate_slash(interaction: discord.Interaction, rating: int, n
     picked = session["history"][-1]["choice"]
     await interaction.response.send_message(
         embed=keepsake_embed("Movie night", f"Rated {picked}: {rating}/5"),
-        ephemeral=True,
     )
 
 
@@ -1954,7 +1965,7 @@ async def lovenote_add_slash(interaction: discord.Interaction, text: str):
         return
     save_love_notes(notes)
     await interaction.response.send_message(
-        embed=keepsake_embed("Love note saved", text.strip()), ephemeral=True
+        embed=keepsake_embed("Love note saved", text.strip())
     )
 
 
@@ -1962,7 +1973,7 @@ async def lovenote_add_slash(interaction: discord.Interaction, text: str):
 async def lovenote_list_slash(interaction: discord.Interaction):
     title, description = lovenote_list_text(load_love_notes())
     await interaction.response.send_message(
-        embed=keepsake_embed(title, description), ephemeral=True
+        embed=keepsake_embed(title, description)
     )
 
 
@@ -2020,7 +2031,6 @@ async def cook_add_slash(interaction: discord.Interaction, dish: str):
     save_cook(session)
     await interaction.response.send_message(
         embed=keepsake_embed("Cook together", f"Added: {dish.strip()}"),
-        ephemeral=True,
     )
 
 
@@ -2028,7 +2038,7 @@ async def cook_add_slash(interaction: discord.Interaction, dish: str):
 async def cook_list_slash(interaction: discord.Interaction):
     title, description = pick_list_text(load_cook(), "Cook together")
     await interaction.response.send_message(
-        embed=keepsake_embed(title, description), ephemeral=True
+        embed=keepsake_embed(title, description)
     )
 
 
@@ -2063,7 +2073,6 @@ async def cook_done_slash(interaction: discord.Interaction, message_link: str | 
     dish = session["history"][-1]["choice"]
     await interaction.response.send_message(
         embed=keepsake_embed("Cook together", f"Your photo is saved on {dish}."),
-        ephemeral=True,
     )
 
 
@@ -2139,7 +2148,6 @@ async def reading_line_slash(interaction: discord.Interaction, line: str):
     save_reading(state)
     await interaction.response.send_message(
         embed=keepsake_embed("Line saved", "Saved. Waiting for the other person's line."),
-        ephemeral=True,
     )
     if completed is not None and isinstance(interaction.channel, discord.TextChannel):
         try:
@@ -2156,7 +2164,6 @@ async def reading_list_slash(interaction: discord.Interaction):
     if not history:
         await interaction.response.send_message(
             embed=keepsake_embed("Reading hour", "No reading hours saved yet. Try /reading start."),
-            ephemeral=True,
         )
         return
     entries = sorted(history, key=lambda e: e.get("started_at") or "", reverse=True)
@@ -2164,7 +2171,7 @@ async def reading_list_slash(interaction: discord.Interaction):
     if len(history) > PAGE_SIZE:
         text += f"\n\nShowing {PAGE_SIZE} of {len(history)}."
     await interaction.response.send_message(
-        embed=keepsake_embed("Reading hour", text), ephemeral=True
+        embed=keepsake_embed("Reading hour", text)
     )
 
 
@@ -2181,7 +2188,6 @@ async def reading_cancel_slash(interaction: discord.Interaction):
     save_reading(state)
     await interaction.response.send_message(
         embed=keepsake_embed("Reading hour", "Cancelled."),
-        ephemeral=True,
     )
 
 
@@ -2197,7 +2203,6 @@ async def home_list_slash(interaction: discord.Interaction):
     if not photos:
         await interaction.response.send_message(
             embed=keepsake_embed("Future home", "Nothing on the board yet. Post a photo in #future-home."),
-            ephemeral=True,
         )
         return
     entries = sorted(photos, key=lambda e: e.get("created_at") or "", reverse=True)
@@ -2206,7 +2211,7 @@ async def home_list_slash(interaction: discord.Interaction):
     if len(entries) > PAGE_SIZE:
         description += f"\n\nShowing {PAGE_SIZE} of {len(entries)}."
     await interaction.response.send_message(
-        embed=keepsake_embed("Future home", description), ephemeral=True
+        embed=keepsake_embed("Future home", description)
     )
 
 
@@ -2217,7 +2222,6 @@ async def home_search_slash(interaction: discord.Interaction, query: str):
     if not results:
         await interaction.response.send_message(
             embed=keepsake_embed("Future home", f"Nothing found for '{query}'."),
-            ephemeral=True,
         )
         return
     lines = [logic.format_memory_line(e) for e in results[:PAGE_SIZE]]
@@ -2225,7 +2229,7 @@ async def home_search_slash(interaction: discord.Interaction, query: str):
     if len(results) > PAGE_SIZE:
         description += f"\n\nShowing {PAGE_SIZE} of {len(results)}."
     await interaction.response.send_message(
-        embed=keepsake_embed(f"Future home — {query}", description), ephemeral=True
+        embed=keepsake_embed(f"Future home — {query}", description)
     )
 
 
@@ -2273,7 +2277,6 @@ async def pets_add_slash(
     name = f" — {pet_name.strip()}" if pet_name and pet_name.strip() else ""
     await interaction.response.send_message(
         embed=keepsake_embed("Pet memory saved", f"Saved{name}."),
-        ephemeral=True,
     )
 
 
@@ -2283,7 +2286,6 @@ async def pets_list_slash(interaction: discord.Interaction):
     if not pets:
         await interaction.response.send_message(
             embed=keepsake_embed("Pets", "No pet photos yet. Post one in #pets, or react 🐾 to a photo in #memories."),
-            ephemeral=True,
         )
         return
     entries = sorted(pets, key=lambda e: e.get("created_at") or "", reverse=True)
@@ -2292,7 +2294,7 @@ async def pets_list_slash(interaction: discord.Interaction):
     if len(entries) > PAGE_SIZE:
         description += f"\n\nShowing {PAGE_SIZE} of {len(entries)}."
     await interaction.response.send_message(
-        embed=keepsake_embed("Pets", description), ephemeral=True
+        embed=keepsake_embed("Pets", description)
     )
 
 
@@ -2329,7 +2331,7 @@ async def sunset_add_slash(
     if not logic.sunset_day_complete(store["days"][day]):
         text += " Waiting for the other person's sunset."
     await interaction.response.send_message(
-        embed=keepsake_embed("Sunset for two", text), ephemeral=True
+        embed=keepsake_embed("Sunset for two", text)
     )
 
 
@@ -2340,11 +2342,10 @@ async def sunset_today_slash(interaction: discord.Interaction):
     if not day:
         await interaction.response.send_message(
             embed=keepsake_embed("Sunset for two", "No sunsets today yet. Add one with /sunset add."),
-            ephemeral=True,
         )
         return
     await interaction.response.send_message(
-        embed=keepsake_embed("Sunset for two", logic.format_sunset_day(day)), ephemeral=True
+        embed=keepsake_embed("Sunset for two", logic.format_sunset_day(day))
     )
 
 
@@ -2355,14 +2356,13 @@ async def sunset_list_slash(interaction: discord.Interaction):
     if not days:
         await interaction.response.send_message(
             embed=keepsake_embed("Sunset for two", "No sunsets saved yet. Add one with /sunset add."),
-            ephemeral=True,
         )
         return
     text = "\n\n".join(logic.format_sunset_day(d) for d in days[:PAGE_SIZE])
     if len(days) > PAGE_SIZE:
         text += f"\n\nShowing {PAGE_SIZE} of {len(days)}."
     await interaction.response.send_message(
-        embed=keepsake_embed("Sunset for two", text), ephemeral=True
+        embed=keepsake_embed("Sunset for two", text)
     )
 
 
@@ -2404,7 +2404,6 @@ async def verse_add_slash(interaction: discord.Interaction, reference: str, line
                 "Verse saved",
                 f"Saved. Waiting for the other person's verse.\n\nRead it: /quran verse {ref}",
             ),
-            ephemeral=True,
         )
         return
     refs = " · ".join(
@@ -2426,7 +2425,6 @@ async def verse_list_slash(interaction: discord.Interaction):
     if not history and not pending:
         await interaction.response.send_message(
             embed=keepsake_embed("Favourite verse", "No verses yet. Try /verse add."),
-            ephemeral=True,
         )
         return
     parts = []
@@ -2436,7 +2434,7 @@ async def verse_list_slash(interaction: discord.Interaction):
         names = ", ".join(v.get("user_name", "unknown") for v in pending.values())
         parts.append(f"Waiting for the other person — so far: {names}.")
     await interaction.response.send_message(
-        embed=keepsake_embed("Favourite verse", "\n\n".join(parts)), ephemeral=True
+        embed=keepsake_embed("Favourite verse", "\n\n".join(parts))
     )
 
 
@@ -2476,7 +2474,6 @@ async def dua_add_slash(interaction: discord.Interaction, text: str):
         return
     await interaction.response.send_message(
         embed=keepsake_embed("Dua sealed", "Posted as a sealed dua. Only the person it was written for can open it."),
-        ephemeral=True,
     )
 
 
@@ -2507,7 +2504,7 @@ async def dua_list_slash(interaction: discord.Interaction):
     if not duas:
         lines.append("No duas yet. Try /dua add.")
     await interaction.response.send_message(
-        embed=keepsake_embed("Duas", "\n".join(lines)), ephemeral=True
+        embed=keepsake_embed("Duas", "\n".join(lines))
     )
 
 
@@ -2539,7 +2536,7 @@ async def outfit_add_slash(interaction: discord.Interaction, message_link: str |
     if not logic.outfit_day_complete(store["days"][day]):
         text += " Waiting for the other person's outfit."
     await interaction.response.send_message(
-        embed=keepsake_embed("Matching outfits", text), ephemeral=True
+        embed=keepsake_embed("Matching outfits", text)
     )
 
 
@@ -2550,11 +2547,10 @@ async def outfit_today_slash(interaction: discord.Interaction):
     if not day:
         await interaction.response.send_message(
             embed=keepsake_embed("Matching outfits", "No outfits today yet. Add one with /outfit add."),
-            ephemeral=True,
         )
         return
     await interaction.response.send_message(
-        embed=keepsake_embed("Matching outfits", logic.format_outfit_day(day)), ephemeral=True
+        embed=keepsake_embed("Matching outfits", logic.format_outfit_day(day))
     )
 
 
@@ -2565,14 +2561,13 @@ async def outfit_list_slash(interaction: discord.Interaction):
     if not days:
         await interaction.response.send_message(
             embed=keepsake_embed("Matching outfits", "No outfits saved yet. Add one with /outfit add."),
-            ephemeral=True,
         )
         return
     text = "\n\n".join(logic.format_outfit_day(d) for d in days[:PAGE_SIZE])
     if len(days) > PAGE_SIZE:
         text += f"\n\nShowing {PAGE_SIZE} of {len(days)}."
     await interaction.response.send_message(
-        embed=keepsake_embed("Matching outfits", text), ephemeral=True
+        embed=keepsake_embed("Matching outfits", text)
     )
 
 
@@ -2614,7 +2609,6 @@ async def pray_set_slash(interaction: discord.Interaction, time: str):
             "Pray together",
             f"I will ping you both at {parsed}{tz_note}.",
         ),
-        ephemeral=True,
     )
 
 
@@ -2624,7 +2618,6 @@ async def pray_list_slash(interaction: discord.Interaction):
     if not times:
         await interaction.response.send_message(
             embed=keepsake_embed("Pray together", "No agreed times yet. Try /pray set 19:30."),
-            ephemeral=True,
         )
         return
     lines = [
@@ -2632,7 +2625,7 @@ async def pray_list_slash(interaction: discord.Interaction):
         for t in sorted(times, key=lambda x: x.get("time") or "")
     ]
     await interaction.response.send_message(
-        embed=keepsake_embed("Pray together", "\n".join(lines)), ephemeral=True
+        embed=keepsake_embed("Pray together", "\n".join(lines))
     )
 
 
@@ -2650,7 +2643,6 @@ async def pray_cancel_slash(interaction: discord.Interaction, time: str | None =
         save_pray(store)
         await interaction.response.send_message(
             embed=keepsake_embed("Pray together", f"Cancelled {removed} agreed time(s)."),
-            ephemeral=True,
         )
         return
     parsed = logic.parse_pray_time(time)
@@ -2669,7 +2661,6 @@ async def pray_cancel_slash(interaction: discord.Interaction, time: str | None =
     save_pray(store)
     await interaction.response.send_message(
         embed=keepsake_embed("Pray together", f"Cancelled {parsed}."),
-        ephemeral=True,
     )
 
 
@@ -2709,7 +2700,7 @@ async def adhan_set_slash(
         )
         return
     save_adhan(settings)
-    await interaction.response.defer(ephemeral=True)
+    await interaction.response.defer()
     entry = await ensure_adhan_cache(settings, user)
     method_name = logic.ADHAN_METHODS[method]
     if entry is None:
@@ -2719,7 +2710,6 @@ async def adhan_set_slash(
                 f"Saved: {city.strip()}, {country.strip()} — {method_name}.\n\n"
                 "I could not fetch today's prayer times yet. I will try again in a minute.",
             ),
-            ephemeral=True,
         )
         return
     await interaction.followup.send(
@@ -2729,7 +2719,6 @@ async def adhan_set_slash(
             f"{ADHAN_SET_PING_LINE}\n\n"
             + logic.format_adhan_day(user, entry["timings"]),
         ),
-        ephemeral=True,
     )
 
 
@@ -2738,9 +2727,9 @@ async def adhan_today_slash(interaction: discord.Interaction):
     if interaction.guild is None:
         await interaction.response.send_message(embed=message_embed("Run this inside your server."), ephemeral=True)
         return
-    await interaction.response.defer(ephemeral=True)
+    await interaction.response.defer()
     text = await adhan_day_text(interaction.guild)
-    await interaction.followup.send(embed=keepsake_embed("Prayer times — today", text), ephemeral=True)
+    await interaction.followup.send(embed=keepsake_embed("Prayer times — today", text))
 
 
 @adhan_group.command(name="next", description="The next prayer for each of you")
@@ -2748,9 +2737,9 @@ async def adhan_next_slash(interaction: discord.Interaction):
     if interaction.guild is None:
         await interaction.response.send_message(embed=message_embed("Run this inside your server."), ephemeral=True)
         return
-    await interaction.response.defer(ephemeral=True)
+    await interaction.response.defer()
     text = await adhan_next_text(interaction.guild)
-    await interaction.followup.send(embed=keepsake_embed("Next prayer", text), ephemeral=True)
+    await interaction.followup.send(embed=keepsake_embed("Next prayer", text))
 
 
 @adhan_group.command(name="methods", description="The prayer-time calculation methods")
@@ -2764,7 +2753,6 @@ async def adhan_methods_slash(interaction: discord.Interaction):
             "Adhan methods",
             "ISNA (2) is the default — it fits the US.\n\n" + "\n".join(lines),
         ),
-        ephemeral=True,
     )
 
 
@@ -2782,7 +2770,6 @@ async def adhan_off_slash(interaction: discord.Interaction):
     save_adhan(settings)
     await interaction.response.send_message(
         embed=keepsake_embed("Adhan off", "No more prayer-time pings for you. Run /adhan set again to turn them back on."),
-        ephemeral=True,
     )
 
 
@@ -2800,7 +2787,6 @@ async def duas_list_slash(interaction: discord.Interaction):
     if not duas:
         await interaction.response.send_message(
             embed=keepsake_embed("Dua list", "No duas yet. Post one in #dua-list."),
-            ephemeral=True,
         )
         return
     entries = sorted(duas, key=lambda d: d.get("created_at") or "", reverse=True)
@@ -2809,7 +2795,7 @@ async def duas_list_slash(interaction: discord.Interaction):
     if len(duas) > PAGE_SIZE:
         description += f"\n\nShowing {PAGE_SIZE} of {len(duas)}."
     await interaction.response.send_message(
-        embed=keepsake_embed("Dua list", description), ephemeral=True
+        embed=keepsake_embed("Dua list", description)
     )
 
 
@@ -2820,7 +2806,6 @@ async def duas_search_slash(interaction: discord.Interaction, query: str):
     if not results:
         await interaction.response.send_message(
             embed=keepsake_embed("Dua list", f"Nothing found for '{query}'."),
-            ephemeral=True,
         )
         return
     lines = [logic.format_dua_list_line(d) for d in results[:PAGE_SIZE]]
@@ -2828,7 +2813,7 @@ async def duas_search_slash(interaction: discord.Interaction, query: str):
     if len(results) > PAGE_SIZE:
         description += f"\n\nShowing {PAGE_SIZE} of {len(results)}."
     await interaction.response.send_message(
-        embed=keepsake_embed(f"Dua list — {query}", description), ephemeral=True
+        embed=keepsake_embed(f"Dua list — {query}", description)
     )
 
 
@@ -2852,7 +2837,6 @@ async def duas_answered_slash(interaction: discord.Interaction, message_link: st
     save_dua_list(duas)
     await interaction.response.send_message(
         embed=keepsake_embed("Dua list", "Marked as answered."),
-        ephemeral=True,
     )
 
 
@@ -2869,7 +2853,6 @@ async def names_today_slash(interaction: discord.Interaction):
     if pending is None:
         await interaction.response.send_message(
             embed=keepsake_embed("Allah's Names", "You learned all 99 Names."),
-            ephemeral=True,
         )
         return
     save_names(state)
@@ -2880,7 +2863,6 @@ async def names_today_slash(interaction: discord.Interaction):
             "Share what it means to you with /names learn, and the other "
             "person does the same.",
         ),
-        ephemeral=True,
     )
 
 
@@ -2923,7 +2905,6 @@ async def names_learn_slash(interaction: discord.Interaction, name: str, reflect
     if completed is None:
         await interaction.response.send_message(
             embed=keepsake_embed("Name saved", "Saved. Waiting for the other person's reflection."),
-            ephemeral=True,
         )
         return
     await interaction.response.send_message(
@@ -2937,7 +2918,6 @@ async def names_list_slash(interaction: discord.Interaction):
     if not learned:
         await interaction.response.send_message(
             embed=keepsake_embed("Allah's Names", "No Names learned yet. Try /names today."),
-            ephemeral=True,
         )
         return
     entries = sorted(learned, key=lambda e: e.get("number") or 0, reverse=True)
@@ -2946,7 +2926,6 @@ async def names_list_slash(interaction: discord.Interaction):
         text += f"\n\nShowing {PAGE_SIZE} of {len(learned)}."
     await interaction.response.send_message(
         embed=keepsake_embed(f"Allah's Names — {len(learned)} of 99 learned", text),
-        ephemeral=True,
     )
 
 
@@ -3002,7 +2981,6 @@ async def nikahprep_check_slash(interaction: discord.Interaction):
                 "Deen prep",
                 f"No goal running right now. Set one with /nikahprep set.\n\nGoals completed so far: {done}.",
             ),
-            ephemeral=True,
         )
         return
     days = logic.nikahprep_days_left(active, now_iso())
@@ -3017,7 +2995,7 @@ async def nikahprep_check_slash(interaction: discord.Interaction):
     else:
         text += "Nobody marked it done yet."
     await interaction.response.send_message(
-        embed=keepsake_embed("Deen prep", text), ephemeral=True
+        embed=keepsake_embed("Deen prep", text)
     )
 
 
@@ -3049,7 +3027,6 @@ async def nikahprep_done_slash(interaction: discord.Interaction):
     if completed is None:
         await interaction.response.send_message(
             embed=keepsake_embed("Deen prep", "Marked done. Waiting for the other person to mark it too."),
-            ephemeral=True,
         )
         return
     await interaction.response.send_message(
@@ -3072,7 +3049,6 @@ async def nikahprep_cancel_slash(interaction: discord.Interaction):
     save_nikahprep(state)
     await interaction.response.send_message(
         embed=keepsake_embed("Deen prep", "Cancelled. You can set a new goal now."),
-        ephemeral=True,
     )
 
 
@@ -3142,7 +3118,6 @@ async def surah_progress_slash(interaction: discord.Interaction, verses: int):
             "Surah challenge",
             f"Saved: {count} verse(s) learned for {state['active'].get('surah')}.",
         ),
-        ephemeral=True,
     )
 
 
@@ -3168,7 +3143,6 @@ async def surah_done_slash(interaction: discord.Interaction):
     if completed is None:
         await interaction.response.send_message(
             embed=keepsake_embed("Surah challenge", "Marked done. Waiting for the other person to mark it too."),
-            ephemeral=True,
         )
         return
     await interaction.response.send_message(
@@ -3187,7 +3161,6 @@ async def surah_list_slash(interaction: discord.Interaction):
     if not history and not active:
         await interaction.response.send_message(
             embed=keepsake_embed("Surah challenge", "No challenges yet. Try /surah challenge Al-Ikhlas."),
-            ephemeral=True,
         )
         return
     parts = []
@@ -3196,7 +3169,7 @@ async def surah_list_slash(interaction: discord.Interaction):
     entries = sorted(history, key=lambda e: e.get("started_at") or "", reverse=True)
     parts.extend(logic.format_surah_challenge(e) for e in entries[:PAGE_SIZE])
     await interaction.response.send_message(
-        embed=keepsake_embed("Surah challenge", "\n\n".join(parts)), ephemeral=True
+        embed=keepsake_embed("Surah challenge", "\n\n".join(parts))
     )
 
 
@@ -3208,7 +3181,7 @@ bot.tree.add_command(surah_group)
 @bot.command(name="setup")
 async def setup_prefix(ctx: commands.Context):
     if ctx.guild is None:
-        await ctx.send(embed=message_embed("Run !setup inside your server, not in DMs."))
+        await ctx.send(embed=message_embed("Run ,setup inside your server, not in DMs."))
         return
     if not ctx.guild.me.guild_permissions.manage_channels:
         await ctx.send(embed=message_embed("I need the Manage Channels permission to set up."))
@@ -3234,17 +3207,12 @@ async def setup_prefix(ctx: commands.Context):
 @bot.command(name="help")
 async def help_prefix(ctx: commands.Context):
     # The help shows only the form it was opened with, and in
-    # ,help Setup is only shown to the server owner.
-    flavour = "comma" if ctx.prefix == "," else "bang"
-    if flavour == "comma":
-        show_setup = (
-            ctx.guild is not None and ctx.guild.owner_id == ctx.author.id
-        )
-    else:
-        show_setup = True
+    # ,help Setup is only shown to the server owner. The only
+    # prefix is , now, so the flavour is always "comma".
+    show_setup = ctx.guild is not None and ctx.guild.owner_id == ctx.author.id
     await ctx.send(
-        embed=help_embed(flavour, "index", 0, show_setup),
-        view=HelpView(flavour, with_nav=False, show_setup=show_setup),
+        embed=help_embed("comma", "index", 0, show_setup),
+        view=HelpView("comma", with_nav=False, show_setup=show_setup),
     )
 
 
@@ -3256,7 +3224,7 @@ async def vault_prefix(ctx: commands.Context, *args: str):
     elif args:
         month = logic.parse_month_input(args[0])
         if month is None:
-            await ctx.send(embed=message_embed("Use a month like 2026-12, or `!vault search <word>`."))
+            await ctx.send(embed=message_embed("Use a month like 2026-12, or `,vault search <word>`."))
             return
         title, description = vault_list_text(memories, month)
     else:
@@ -3268,12 +3236,12 @@ async def vault_prefix(ctx: commands.Context, *args: str):
 async def journal_prefix(ctx: commands.Context, *args: str):
     if not args:
         await ctx.send(
-            embed=message_embed("Reply to a photo with `!journal your note`, or use `!journal view <message link>`.")
+            embed=message_embed("Reply to a photo with `,journal your note`, or use `,journal view <message link>`.")
         )
         return
     if args[0].lower() == "view":
         if len(args) < 2:
-            await ctx.send(embed=message_embed("Paste the photo's message link after `!journal view`."))
+            await ctx.send(embed=message_embed("Paste the photo's message link after `,journal view`."))
             return
         message_id = logic.parse_message_link_or_id(args[1])
         if message_id is None:
@@ -3311,7 +3279,7 @@ async def journal_prefix(ctx: commands.Context, *args: str):
                 note = " ".join(words[:-1]).strip()
     if target is None or not has_photo(target):
         await ctx.send(
-            embed=message_embed("Reply to the photo with `!journal your note`, or put the photo's message link at the end.")
+            embed=message_embed("Reply to the photo with `,journal your note`, or put the photo's message link at the end.")
         )
         return
     notes = load_journal()
@@ -3328,7 +3296,7 @@ async def journal_prefix(ctx: commands.Context, *args: str):
 @bot.command(name="find")
 async def find_prefix(ctx: commands.Context, *, query: str = ""):
     if not query.strip():
-        await ctx.send(embed=message_embed("Tell me what to find: `!find <word or date>`."))
+        await ctx.send(embed=message_embed("Tell me what to find: `,find <word or date>`."))
         return
     title, description = search_text(load_memories(), query)
     await ctx.send(embed=keepsake_embed(title, description))
@@ -3419,7 +3387,7 @@ async def letter_prefix(ctx: commands.Context, *, text: str = ""):
         await ctx.send(embed=message_embed("Run this inside your server."))
         return
     if not text.strip():
-        await ctx.send(embed=message_embed("Write the letter after `!letter`."))
+        await ctx.send(embed=message_embed("Write the letter after `,letter`."))
         return
     photo_id = None
     words = text.split()
@@ -3480,7 +3448,7 @@ async def pick_prefix(ctx: commands.Context, session: dict, save, kind_label: st
 @bot.command(name="datenight")
 async def datenight_prefix(ctx: commands.Context, *args: str):
     if not args:
-        await ctx.send(embed=message_embed("Use `!datenight add <idea>`, `!datenight list`, or `!datenight pick`."))
+        await ctx.send(embed=message_embed("Use `,datenight add <idea>`, `,datenight list`, or `,datenight pick`."))
         return
     sub = args[0].lower()
     if sub == "list":
@@ -3493,7 +3461,7 @@ async def datenight_prefix(ctx: commands.Context, *args: str):
     if sub == "add":
         idea = " ".join(args[1:]).strip()
         if not idea:
-            await ctx.send(embed=message_embed("Add an idea after `!datenight add`."))
+            await ctx.send(embed=message_embed("Add an idea after `,datenight add`."))
             return
         session = load_dates()
         if not logic.add_pick_entry(session, ctx.author.id, ctx.author.display_name, idea, now_iso()):
@@ -3502,13 +3470,13 @@ async def datenight_prefix(ctx: commands.Context, *args: str):
         save_dates(session)
         await ctx.send(embed=keepsake_embed("Date night", f"Added: {idea}"))
         return
-    await ctx.send(embed=message_embed("Use `!datenight add <idea>`, `!datenight list`, or `!datenight pick`."))
+    await ctx.send(embed=message_embed("Use `,datenight add <idea>`, `,datenight list`, or `,datenight pick`."))
 
 
 @bot.command(name="movienight")
 async def movienight_prefix(ctx: commands.Context, *args: str):
     if not args:
-        await ctx.send(embed=message_embed("Use `!movienight add <title>`, `!movienight list`, `!movienight pick`, or `!movienight rate <1-5> [note]`."))
+        await ctx.send(embed=message_embed("Use `,movienight add <title>`, `,movienight list`, `,movienight pick`, or `,movienight rate <1-5> [note]`."))
         return
     sub = args[0].lower()
     if sub == "list":
@@ -3521,7 +3489,7 @@ async def movienight_prefix(ctx: commands.Context, *args: str):
     if sub == "add":
         title = " ".join(args[1:]).strip()
         if not title:
-            await ctx.send(embed=message_embed("Add a title after `!movienight add`."))
+            await ctx.send(embed=message_embed("Add a title after `,movienight add`."))
             return
         session = load_movies()
         if not logic.add_pick_entry(session, ctx.author.id, ctx.author.display_name, title, now_iso()):
@@ -3532,12 +3500,12 @@ async def movienight_prefix(ctx: commands.Context, *args: str):
         return
     if sub == "rate":
         if len(args) < 2:
-            await ctx.send(embed=message_embed("Rate it 1 to 5: `!movienight rate 5`."))
+            await ctx.send(embed=message_embed("Rate it 1 to 5: `,movienight rate 5`."))
             return
         try:
             rating = int(args[1])
         except ValueError:
-            await ctx.send(embed=message_embed("Rate it 1 to 5: `!movienight rate 5`."))
+            await ctx.send(embed=message_embed("Rate it 1 to 5: `,movienight rate 5`."))
             return
         if rating < 1 or rating > 5:
             await ctx.send(embed=message_embed("Rate it 1 to 5."))
@@ -3545,21 +3513,21 @@ async def movienight_prefix(ctx: commands.Context, *args: str):
         session = load_movies()
         note = " ".join(args[2:]) if len(args) > 2 else None
         if not logic.add_movie_rating(session, ctx.author.id, ctx.author.display_name, rating, note, now_iso()):
-            await ctx.send(embed=message_embed("No movie picked yet. Run `!movienight pick` first."))
+            await ctx.send(embed=message_embed("No movie picked yet. Run `,movienight pick` first."))
             return
         save_movies(session)
         picked = session["history"][-1]["choice"]
         await ctx.send(embed=keepsake_embed("Movie night", f"Rated {picked}: {rating}/5"))
         return
-    await ctx.send(embed=message_embed("Use `!movienight add <title>`, `!movienight list`, `!movienight pick`, or `!movienight rate <1-5> [note]`."))
+    await ctx.send(embed=message_embed("Use `,movienight add <title>`, `,movienight list`, `,movienight pick`, or `,movienight rate <1-5> [note]`."))
 
 
 # ---------------------------------------------------------------- prefix: love notes
 
 @bot.command(name="lovenote")
 async def lovenote_prefix(ctx: commands.Context, *args: str):
-    # Replying to a voice message with !lovenote saves that voice note.
-    # Any text after !lovenote is the caption for it.
+    # Replying to a voice message with ,lovenote saves that voice note.
+    # Any text after ,lovenote is the caption for it.
     target = None
     if ctx.message.reference and ctx.message.reference.resolved:
         target = ctx.message.reference.resolved
@@ -3598,7 +3566,7 @@ async def lovenote_prefix(ctx: commands.Context, *args: str):
     if text.lower().startswith("add "):
         text = text[4:].strip()
     if not text:
-        await ctx.send(embed=message_embed("Write a line after `!lovenote`, or reply to a voice message with `!lovenote`."))
+        await ctx.send(embed=message_embed("Write a line after `,lovenote`, or reply to a voice message with `,lovenote`."))
         return
     if len(text) > LOVENOTE_MAX:
         await ctx.send(embed=message_embed(f"Keep it to one short line — under {LOVENOTE_MAX} characters."))
@@ -3649,7 +3617,7 @@ async def resolve_photo_for_prefix(
 @bot.command(name="cook")
 async def cook_prefix(ctx: commands.Context, *args: str):
     if not args:
-        await ctx.send(embed=message_embed("Use `!cook add <dish>`, `!cook list`, `!cook pick`, or `!cook done [message link]`."))
+        await ctx.send(embed=message_embed("Use `,cook add <dish>`, `,cook list`, `,cook pick`, or `,cook done [message link]`."))
         return
     sub = args[0].lower()
     if sub == "list":
@@ -3662,7 +3630,7 @@ async def cook_prefix(ctx: commands.Context, *args: str):
     if sub == "add":
         dish = " ".join(args[1:]).strip()
         if not dish:
-            await ctx.send(embed=message_embed("Add a dish after `!cook add`."))
+            await ctx.send(embed=message_embed("Add a dish after `,cook add`."))
             return
         session = load_cook()
         if not logic.add_pick_entry(session, ctx.author.id, ctx.author.display_name, dish, now_iso()):
@@ -3684,25 +3652,25 @@ async def cook_prefix(ctx: commands.Context, *args: str):
             f"https://discord.com/channels/{ctx.guild.id}/{target.channel.id}/{target.id}",
             now_iso(),
         ):
-            await ctx.send(embed=message_embed("No dish picked yet. Run `!cook pick` first."))
+            await ctx.send(embed=message_embed("No dish picked yet. Run `,cook pick` first."))
             return
         save_cook(session)
         dish = session["history"][-1]["choice"]
         await ctx.send(embed=keepsake_embed("Cook together", f"Your photo is saved on {dish}."))
         return
-    await ctx.send(embed=message_embed("Use `!cook add <dish>`, `!cook list`, `!cook pick`, or `!cook done [message link]`."))
+    await ctx.send(embed=message_embed("Use `,cook add <dish>`, `,cook list`, `,cook pick`, or `,cook done [message link]`."))
 
 
 @bot.command(name="reading")
 async def reading_prefix(ctx: commands.Context, *args: str):
     if not args:
-        await ctx.send(embed=message_embed("Use `!reading start [minutes] [book]`, `!reading line <text>`, `!reading list`, or `!reading cancel`."))
+        await ctx.send(embed=message_embed("Use `,reading start [minutes] [book]`, `,reading line <text>`, `,reading list`, or `,reading cancel`."))
         return
     sub = args[0].lower()
     if sub == "list":
         history = load_reading().get("history", [])
         if not history:
-            await ctx.send(embed=keepsake_embed("Reading hour", "No reading hours saved yet. Try !reading start."))
+            await ctx.send(embed=keepsake_embed("Reading hour", "No reading hours saved yet. Try ,reading start."))
             return
         entries = sorted(history, key=lambda e: e.get("started_at") or "", reverse=True)
         text = "\n\n".join(logic.format_reading_entry(e) for e in entries[:PAGE_SIZE])
@@ -3772,7 +3740,7 @@ async def reading_prefix(ctx: commands.Context, *args: str):
             f"{minutes} minutes{book_text}.\n\nI will ping you both when the time is up. Then share your favourite line.",
         ))
         return
-    await ctx.send(embed=message_embed("Use `!reading start [minutes] [book]`, `!reading line <text>`, `!reading list`, or `!reading cancel`."))
+    await ctx.send(embed=message_embed("Use `,reading start [minutes] [book]`, `,reading line <text>`, `,reading list`, or `,reading cancel`."))
 
 
 @bot.command(name="home")
@@ -3847,7 +3815,7 @@ async def pets_prefix(ctx: commands.Context, *args: str):
         name = f" — {pet_name}" if pet_name else ""
         await ctx.send(embed=keepsake_embed("Pet memory saved", f"Saved{name}."))
         return
-    await ctx.send(embed=message_embed("Use `!pets add [message link] [pet name]`, or `!pets list`."))
+    await ctx.send(embed=message_embed("Use `,pets add [message link] [pet name]`, or `,pets list`."))
 
 
 @bot.command(name="sunset")
@@ -3856,7 +3824,7 @@ async def sunset_prefix(ctx: commands.Context, *args: str):
         store = load_sunsets()
         days = sorted(store.get("days", {}).values(), key=lambda d: d.get("date") or "", reverse=True)
         if not days:
-            await ctx.send(embed=keepsake_embed("Sunset for two", "No sunsets saved yet. Add one with !sunset add."))
+            await ctx.send(embed=keepsake_embed("Sunset for two", "No sunsets saved yet. Add one with ,sunset add."))
             return
         text = "\n\n".join(logic.format_sunset_day(d) for d in days[:PAGE_SIZE])
         if len(days) > PAGE_SIZE:
@@ -3867,7 +3835,7 @@ async def sunset_prefix(ctx: commands.Context, *args: str):
         store = load_sunsets()
         day = store["days"].get(datetime.now(timezone.utc).date().isoformat())
         if not day:
-            await ctx.send(embed=keepsake_embed("Sunset for two", "No sunsets today yet. Add one with !sunset add."))
+            await ctx.send(embed=keepsake_embed("Sunset for two", "No sunsets today yet. Add one with ,sunset add."))
             return
         await ctx.send(embed=keepsake_embed("Sunset for two", logic.format_sunset_day(day)))
         return
@@ -3896,11 +3864,11 @@ async def sunset_prefix(ctx: commands.Context, *args: str):
             text += " Waiting for the other person's sunset."
         await ctx.send(embed=keepsake_embed("Sunset for two", text))
         return
-    # !sunset on its own = today.
+    # ,sunset on its own = today.
     store = load_sunsets()
     day = store["days"].get(datetime.now(timezone.utc).date().isoformat())
     if not day:
-        await ctx.send(embed=keepsake_embed("Sunset for two", "No sunsets today yet. Add one with !sunset add."))
+        await ctx.send(embed=keepsake_embed("Sunset for two", "No sunsets today yet. Add one with ,sunset add."))
         return
     await ctx.send(embed=keepsake_embed("Sunset for two", logic.format_sunset_day(day)))
 
@@ -3914,7 +3882,7 @@ async def verse_prefix(ctx: commands.Context, *args: str):
         history = state.get("history", [])
         pending = (state.get("pending") or {}).get("entries", {})
         if not history and not pending:
-            await ctx.send(embed=keepsake_embed("Favourite verse", "No verses yet. Try !verse add 2:152 your line."))
+            await ctx.send(embed=keepsake_embed("Favourite verse", "No verses yet. Try ,verse add 2:152 your line."))
             return
         parts = []
         entries = sorted(history, key=lambda e: e.get("date") or "", reverse=True)
@@ -3927,7 +3895,7 @@ async def verse_prefix(ctx: commands.Context, *args: str):
     if args[0].lower() == "add":
         rest = list(args[1:])
         if len(rest) < 2:
-            await ctx.send(embed=message_embed("Use !verse add 2:152 your line about it."))
+            await ctx.send(embed=message_embed("Use ,verse add 2:152 your line about it."))
             return
         reference, line = rest[0], " ".join(rest[1:])
         state = load_verses()
@@ -3945,18 +3913,18 @@ async def verse_prefix(ctx: commands.Context, *args: str):
             ref = logic.parse_verse_reference(reference) or reference
             await ctx.send(embed=keepsake_embed(
                 "Verse saved",
-                f"Saved. Waiting for the other person's verse.\n\nRead it: !quran verse {ref}",
+                f"Saved. Waiting for the other person's verse.\n\nRead it: ,quran verse {ref}",
             ))
             return
         refs = " · ".join(
-            f"!quran verse {item.get('reference', '')}" for item in completed.get("entries", [])
+            f",quran verse {item.get('reference', '')}" for item in completed.get("entries", [])
         )
         await ctx.send(embed=keepsake_embed(
             "Favourite verse",
             logic.format_verse_entry(completed) + (f"\n\nRead them: {refs}" if refs else ""),
         ))
         return
-    await ctx.send(embed=message_embed("Use !verse add 2:152 your line, or !verse list."))
+    await ctx.send(embed=message_embed("Use ,verse add 2:152 your line, or ,verse list."))
 
 
 @bot.command(name="dua")
@@ -3979,7 +3947,7 @@ async def dua_prefix(ctx: commands.Context, *args: str):
                 f"{(dua.get('created_at') or '')[:10]} — from {dua.get('author_name', 'unknown')} — {status}"
             )
         if not duas:
-            lines.append("No duas yet. Try !dua your dua.")
+            lines.append("No duas yet. Try ,dua your dua.")
         await ctx.send(embed=keepsake_embed("Duas", "\n".join(lines)))
         return
     if ctx.guild is None:
@@ -3989,7 +3957,7 @@ async def dua_prefix(ctx: commands.Context, *args: str):
     if text.lower().startswith("add "):
         text = text[4:].strip()
     if not text:
-        await ctx.send(embed=message_embed("Write the dua after !dua, or use !dua list."))
+        await ctx.send(embed=message_embed("Write the dua after ,dua, or use ,dua list."))
         return
     allowed = human_member_ids(ctx.guild)
     if ctx.author.id not in allowed:
@@ -4012,7 +3980,7 @@ async def outfit_prefix(ctx: commands.Context, *args: str):
         store = load_outfits()
         days = sorted(store.get("days", {}).values(), key=lambda d: d.get("date") or "", reverse=True)
         if not days:
-            await ctx.send(embed=keepsake_embed("Matching outfits", "No outfits saved yet. Add one with !outfit add."))
+            await ctx.send(embed=keepsake_embed("Matching outfits", "No outfits saved yet. Add one with ,outfit add."))
             return
         text = "\n\n".join(logic.format_outfit_day(d) for d in days[:PAGE_SIZE])
         if len(days) > PAGE_SIZE:
@@ -4023,7 +3991,7 @@ async def outfit_prefix(ctx: commands.Context, *args: str):
         store = load_outfits()
         day = store["days"].get(datetime.now(timezone.utc).date().isoformat())
         if not day:
-            await ctx.send(embed=keepsake_embed("Matching outfits", "No outfits today yet. Add one with !outfit add."))
+            await ctx.send(embed=keepsake_embed("Matching outfits", "No outfits today yet. Add one with ,outfit add."))
             return
         await ctx.send(embed=keepsake_embed("Matching outfits", logic.format_outfit_day(day)))
         return
@@ -4047,11 +4015,11 @@ async def outfit_prefix(ctx: commands.Context, *args: str):
             text += " Waiting for the other person's outfit."
         await ctx.send(embed=keepsake_embed("Matching outfits", text))
         return
-    # !outfit on its own = today.
+    # ,outfit on its own = today.
     store = load_outfits()
     day = store["days"].get(datetime.now(timezone.utc).date().isoformat())
     if not day:
-        await ctx.send(embed=keepsake_embed("Matching outfits", "No outfits today yet. Add one with !outfit add."))
+        await ctx.send(embed=keepsake_embed("Matching outfits", "No outfits today yet. Add one with ,outfit add."))
         return
     await ctx.send(embed=keepsake_embed("Matching outfits", logic.format_outfit_day(day)))
 
@@ -4061,7 +4029,7 @@ async def pray_prefix(ctx: commands.Context, *args: str):
     if not args or args[0].lower() == "list":
         times = load_pray().get("times", [])
         if not times:
-            await ctx.send(embed=keepsake_embed("Pray together", "No agreed times yet. Try !pray set 19:30."))
+            await ctx.send(embed=keepsake_embed("Pray together", "No agreed times yet. Try ,pray set 19:30."))
             return
         lines = [
             f"{t.get('time')} ({t.get('tz', 'UTC')}) — set by {t.get('set_by_name', 'unknown')}"
@@ -4095,7 +4063,7 @@ async def pray_prefix(ctx: commands.Context, *args: str):
             await ctx.send(embed=message_embed("Run this inside your server."))
             return
         if len(args) < 2:
-            await ctx.send(embed=message_embed("Use !pray set 19:30."))
+            await ctx.send(embed=message_embed("Use ,pray set 19:30."))
             return
         parsed = logic.parse_pray_time(args[1])
         if parsed is None:
@@ -4103,24 +4071,24 @@ async def pray_prefix(ctx: commands.Context, *args: str):
             return
         adhan = logic.adhan_user(load_adhan(), ctx.author.id)
         tz_name = (adhan or {}).get("tz") or "UTC"
-        tz_note = f" ({tz_name})" if tz_name != "UTC" else " (UTC — set your city with !adhan set so it uses your time)"
+        tz_note = f" ({tz_name})" if tz_name != "UTC" else " (UTC — set your city with ,adhan set so it uses your time)"
         store = load_pray()
         if not logic.add_pray_time(
             store, ctx.author.id, ctx.author.display_name, parsed, tz_name,
             ctx.guild.id, ctx.channel.id, now_iso(),
         ):
-            await ctx.send(embed=message_embed(f"{parsed} is already set. See them with !pray list."))
+            await ctx.send(embed=message_embed(f"{parsed} is already set. See them with ,pray list."))
             return
         save_pray(store)
         await ctx.send(embed=keepsake_embed("Pray together", f"I will ping you both at {parsed}{tz_note}."))
         return
-    await ctx.send(embed=message_embed("Use !pray set <time>, !pray list, or !pray cancel [time]."))
+    await ctx.send(embed=message_embed("Use ,pray set <time>, ,pray list, or ,pray cancel [time]."))
 
 
 @bot.command(name="adhan")
 async def adhan_prefix(ctx: commands.Context, *args: str):
     if not args:
-        await ctx.send(embed=message_embed("Use !adhan set <city>, <country> [method], !adhan today, !adhan next, !adhan methods, or !adhan off."))
+        await ctx.send(embed=message_embed("Use ,adhan set <city>, <country> [method], ,adhan today, ,adhan next, ,adhan methods, or ,adhan off."))
         return
     sub = args[0].lower()
     if sub == "methods":
@@ -4145,11 +4113,11 @@ async def adhan_prefix(ctx: commands.Context, *args: str):
         settings = load_adhan()
         user = logic.adhan_user(settings, ctx.author.id)
         if user is None or not user.get("enabled"):
-            await ctx.send(embed=message_embed("You do not have Adhan pings on. Set a city with !adhan set first."))
+            await ctx.send(embed=message_embed("You do not have Adhan pings on. Set a city with ,adhan set first."))
             return
         user["enabled"] = False
         save_adhan(settings)
-        await ctx.send(embed=keepsake_embed("Adhan off", "No more prayer-time pings for you. Run !adhan set again to turn them back on."))
+        await ctx.send(embed=keepsake_embed("Adhan off", "No more prayer-time pings for you. Run ,adhan set again to turn them back on."))
         return
     if sub == "set":
         if ctx.guild is None:
@@ -4157,7 +4125,7 @@ async def adhan_prefix(ctx: commands.Context, *args: str):
             return
         rest = " ".join(args[1:]).strip()
         if not rest:
-            await ctx.send(embed=message_embed("Use !adhan set <city>, <country>."))
+            await ctx.send(embed=message_embed("Use ,adhan set <city>, <country>."))
             return
         parts = [p.strip() for p in rest.split(",")]
         method = logic.ADHAN_DEFAULT_METHOD
@@ -4165,7 +4133,7 @@ async def adhan_prefix(ctx: commands.Context, *args: str):
             method = int(parts[-1])
             parts = parts[:-1]
         if len(parts) < 2 or method not in logic.ADHAN_METHODS:
-            await ctx.send(embed=message_embed("Use !adhan set <city>, <country>. For a method, add the number at the end."))
+            await ctx.send(embed=message_embed("Use ,adhan set <city>, <country>. For a method, add the number at the end."))
             return
         city, country = parts[0], ", ".join(parts[1:])
         settings = load_adhan()
@@ -4174,7 +4142,7 @@ async def adhan_prefix(ctx: commands.Context, *args: str):
             city, country, method, ctx.guild.id, ctx.channel.id, now_iso(),
         )
         if user is None:
-            await ctx.send(embed=message_embed("Give me a city and a country, e.g. !adhan set <city>, <country>."))
+            await ctx.send(embed=message_embed("Give me a city and a country, e.g. ,adhan set <city>, <country>."))
             return
         save_adhan(settings)
         entry = await ensure_adhan_cache(settings, user)
@@ -4193,7 +4161,7 @@ async def adhan_prefix(ctx: commands.Context, *args: str):
             + logic.format_adhan_day(user, entry["timings"]),
         ))
         return
-    await ctx.send(embed=message_embed("Use !adhan set <city>, <country> [method], !adhan today, !adhan next, !adhan methods, or !adhan off."))
+    await ctx.send(embed=message_embed("Use ,adhan set <city>, <country> [method], ,adhan today, ,adhan next, ,adhan methods, or ,adhan off."))
 
 
 # ---------------------------------------------------------------- prefix: duas / names / nikahprep / surah
@@ -4236,7 +4204,7 @@ async def duas_prefix(ctx: commands.Context, *args: str):
         save_dua_list(duas)
         await ctx.send(embed=keepsake_embed("Dua list", "Marked as answered."))
         return
-    await ctx.send(embed=message_embed("Use !duas list, !duas search <word>, or !duas answered <message link>."))
+    await ctx.send(embed=message_embed("Use ,duas list, ,duas search <word>, or ,duas answered <message link>."))
 
 
 @bot.command(name="names")
@@ -4250,13 +4218,13 @@ async def names_prefix(ctx: commands.Context, *args: str):
         save_names(state)
         await ctx.send(embed=keepsake_embed(
             f"{pending['number']}. {pending['name']}",
-            f"{pending['meaning']}\n\nShare what it means to you with !names learn, and the other person does the same.",
+            f"{pending['meaning']}\n\nShare what it means to you with ,names learn, and the other person does the same.",
         ))
         return
     if args[0].lower() == "list":
         learned = load_names().get("learned", [])
         if not learned:
-            await ctx.send(embed=keepsake_embed("Allah's Names", "No Names learned yet. Try !names today."))
+            await ctx.send(embed=keepsake_embed("Allah's Names", "No Names learned yet. Try ,names today."))
             return
         entries = sorted(learned, key=lambda e: e.get("number") or 0, reverse=True)
         text = "\n\n".join(logic.format_name_entry(e) for e in entries[:PAGE_SIZE])
@@ -4269,7 +4237,7 @@ async def names_prefix(ctx: commands.Context, *args: str):
         state = load_names()
         pending = state.get("pending")
         if pending is None:
-            await ctx.send(embed=message_embed("Run !names today first, to see today's Name."))
+            await ctx.send(embed=message_embed("Run ,names today first, to see today's Name."))
             return
         # Split "Name | reflection" on |, or match the pending Name
         # at the start of the text (Names can be several words long).
@@ -4286,7 +4254,7 @@ async def names_prefix(ctx: commands.Context, *args: str):
                     break
         if name is None or not reflection:
             await ctx.send(embed=message_embed(
-                f"Use !names learn {pending.get('name')} | what it means to you."
+                f"Use ,names learn {pending.get('name')} | what it means to you."
             ))
             return
         status, completed = logic.add_name_reflection(
@@ -4307,7 +4275,7 @@ async def names_prefix(ctx: commands.Context, *args: str):
             return
         await ctx.send(embed=keepsake_embed("Allah's Names", logic.format_name_entry(completed)))
         return
-    await ctx.send(embed=message_embed("Use !names today, !names learn <name> | <what it means to you>, or !names list."))
+    await ctx.send(embed=message_embed("Use ,names today, ,names learn <name> | <what it means to you>, or ,names list."))
 
 
 @bot.command(name="nikahprep")
@@ -4321,7 +4289,7 @@ async def nikahprep_prefix(ctx: commands.Context, *args: str):
             done = len([h for h in state.get("history", []) if h.get("completed")])
             await ctx.send(embed=keepsake_embed(
                 "Deen prep",
-                f"No goal running right now. Set one with !nikahprep set <goal>.\n\nGoals completed so far: {done}.",
+                f"No goal running right now. Set one with ,nikahprep set <goal>.\n\nGoals completed so far: {done}.",
             ))
             return
         days = logic.nikahprep_days_left(active, now_iso())
@@ -4341,20 +4309,20 @@ async def nikahprep_prefix(ctx: commands.Context, *args: str):
             state, ctx.author.id, ctx.author.display_name, goal, now_iso()
         )
         if status == "empty":
-            await ctx.send(embed=message_embed("Write the goal after !nikahprep set."))
+            await ctx.send(embed=message_embed("Write the goal after ,nikahprep set."))
             return
         if status == "active":
             days = logic.nikahprep_days_left(entry, now_iso())
             await ctx.send(embed=message_embed(
                 f"A goal is already running: {entry.get('goal')}\n"
-                f"{days} day(s) left. Cancel it with !nikahprep cancel to set a new one."
+                f"{days} day(s) left. Cancel it with ,nikahprep cancel to set a new one."
             ))
             return
         save_nikahprep(state)
         await ctx.send(embed=keepsake_embed(
             "Deen prep",
             f"Goal for the next 14 days: {entry['goal']}\n\n"
-            f"Runs until {entry['end_date']}. Mark your part done with !nikahprep done.",
+            f"Runs until {entry['end_date']}. Mark your part done with ,nikahprep done.",
         ))
         return
     if args[0].lower() == "done":
@@ -4363,10 +4331,10 @@ async def nikahprep_prefix(ctx: commands.Context, *args: str):
             state, ctx.author.id, ctx.author.display_name, now_iso()
         )
         if status == "none":
-            await ctx.send(embed=message_embed("No goal is running. Set one with !nikahprep set."))
+            await ctx.send(embed=message_embed("No goal is running. Set one with ,nikahprep set."))
             return
         if status == "expired":
-            await ctx.send(embed=message_embed("The 14 days are up. Set a new goal with !nikahprep set."))
+            await ctx.send(embed=message_embed("The 14 days are up. Set a new goal with ,nikahprep set."))
             return
         if status == "already":
             await ctx.send(embed=message_embed("You already marked this one done. Waiting for the other person."))
@@ -4388,7 +4356,7 @@ async def nikahprep_prefix(ctx: commands.Context, *args: str):
         save_nikahprep(state)
         await ctx.send(embed=keepsake_embed("Deen prep", "Cancelled. You can set a new goal now."))
         return
-    await ctx.send(embed=message_embed("Use !nikahprep set <goal>, !nikahprep check, !nikahprep done, or !nikahprep cancel."))
+    await ctx.send(embed=message_embed("Use ,nikahprep set <goal>, ,nikahprep check, ,nikahprep done, or ,nikahprep cancel."))
 
 
 @bot.command(name="surah")
@@ -4398,7 +4366,7 @@ async def surah_prefix(ctx: commands.Context, *args: str):
         history = state.get("history", [])
         active = state.get("active")
         if not history and not active:
-            await ctx.send(embed=keepsake_embed("Surah challenge", "No challenges yet. Try !surah challenge Al-Ikhlas."))
+            await ctx.send(embed=keepsake_embed("Surah challenge", "No challenges yet. Try ,surah challenge Al-Ikhlas."))
             return
         parts = []
         if active:
@@ -4414,33 +4382,33 @@ async def surah_prefix(ctx: commands.Context, *args: str):
             state, ctx.author.id, ctx.author.display_name, name, now_iso()
         )
         if status == "empty":
-            await ctx.send(embed=message_embed("Tell me which surah, e.g. !surah challenge Al-Ikhlas."))
+            await ctx.send(embed=message_embed("Tell me which surah, e.g. ,surah challenge Al-Ikhlas."))
             return
         if status == "active":
             await ctx.send(embed=message_embed(
-                f"A challenge is already running: {entry.get('surah')}. Finish it with !surah done first."
+                f"A challenge is already running: {entry.get('surah')}. Finish it with ,surah done first."
             ))
             return
         save_surah(state)
         chapter = logic.quran_chapter_by_name(entry.get("surah") or "")
-        read_hint = f"\nRead it: !quran surah {chapter['name_simple']}" if chapter else ""
+        read_hint = f"\nRead it: ,quran surah {chapter['name_simple']}" if chapter else ""
         await ctx.send(embed=keepsake_embed(
             "Surah challenge",
             f"Memorise {entry['surah']} together.\n\n"
-            "Update your progress with !surah progress, and mark it done with !surah done."
+            "Update your progress with ,surah progress, and mark it done with ,surah done."
             + read_hint,
         ))
         return
     if args[0].lower() == "progress":
         if len(args) < 2 or not args[1].isdigit():
-            await ctx.send(embed=message_embed("Give me a whole number of verses: !surah progress 5."))
+            await ctx.send(embed=message_embed("Give me a whole number of verses: ,surah progress 5."))
             return
         state = load_surah()
         status, count = logic.update_surah_progress(
             state, ctx.author.id, ctx.author.display_name, int(args[1])
         )
         if status == "none":
-            await ctx.send(embed=message_embed("No challenge is running. Start one with !surah challenge."))
+            await ctx.send(embed=message_embed("No challenge is running. Start one with ,surah challenge."))
             return
         if status == "bad":
             await ctx.send(embed=message_embed("Give me a whole number of verses, 0 or more."))
@@ -4457,7 +4425,7 @@ async def surah_prefix(ctx: commands.Context, *args: str):
             state, ctx.author.id, ctx.author.display_name, now_iso()
         )
         if status == "none":
-            await ctx.send(embed=message_embed("No challenge is running. Start one with !surah challenge."))
+            await ctx.send(embed=message_embed("No challenge is running. Start one with ,surah challenge."))
             return
         if status == "already":
             await ctx.send(embed=message_embed("You already marked this one done. Waiting for the other person."))
@@ -4471,7 +4439,7 @@ async def surah_prefix(ctx: commands.Context, *args: str):
             f"Memorised: {completed.get('surah')}\n\nBoth of you did it.",
         ))
         return
-    await ctx.send(embed=message_embed("Use !surah challenge <surah>, !surah progress <verses>, !surah done, or !surah list."))
+    await ctx.send(embed=message_embed("Use ,surah challenge <surah>, ,surah progress <verses>, ,surah done, or ,surah list."))
 
 
 # ---------------------------------------------------------------- Quran (Quran.com API v4)
@@ -4918,12 +4886,21 @@ async def voice_join(member, guild) -> tuple[object | None, str | None]:
     if existing is not None and existing.is_connected():
         if existing.channel == channel:
             return existing, None
-        await existing.move_to(channel)
+        try:
+            await existing.move_to(channel)
+        except Exception as exc:
+            return None, f"I could not move to that voice channel ({type(exc).__name__})."
         return existing, None
     try:
         return await channel.connect(), None
-    except discord.DiscordException:
-        return None, "I could not join that voice channel. Check I have Connect and Speak there."
+    except Exception as exc:
+        # channel.connect() can fail with things that are NOT
+        # discord.DiscordException — e.g. asyncio.TimeoutError on
+        # the voice handshake. Catching only DiscordException let
+        # those escape to the generic error handler, which is how
+        # ,quran join answered "Something went wrong." with no
+        # reason at all. Say plainly what happened instead.
+        return None, f"I could not join that voice channel ({type(exc).__name__}). Check I have Connect and Speak there."
 
 
 def _voice_after(guild_id: int, generation: str) -> None:
@@ -4942,7 +4919,9 @@ def _voice_after(guild_id: int, generation: str) -> None:
 
 async def _voice_play_next(guild_id: int) -> None:
     """Play the next ayah in this guild's recitation queue. When
-    the queue runs out, say so in the text channel and stop."""
+    the queue runs out, say so in the text channel and stop. When
+    nothing at all would play (every ayah's audio failed to load),
+    say that plainly instead of claiming it finished."""
     session = voice_sessions.get(guild_id)
     if session is None or session.get("stopped"):
         return
@@ -4958,12 +4937,19 @@ async def _voice_play_next(guild_id: int) -> None:
         channel = session.get("text_channel")
         if channel is not None:
             try:
-                await channel.send(
-                    embed=keepsake_embed(
-                        "Finished reciting",
-                        f"That was {session.get('label', 'the recitation')}.",
+                if not session.get("played") and session.get("skipped", 0) > 0:
+                    await channel.send(
+                        embed=message_embed(
+                            "I could not play that recitation — the audio would not load. Try again."
+                        )
                     )
-                )
+                else:
+                    await channel.send(
+                        embed=keepsake_embed(
+                            "Finished reciting",
+                            f"That was {session.get('label', 'the recitation')}.",
+                        )
+                    )
             except discord.DiscordException:
                 pass
         return
@@ -4974,10 +4960,19 @@ async def _voice_play_next(guild_id: int) -> None:
     except Exception:
         # A broken source must not stall the recitation — skip
         # that ayah and try the next one.
+        session["skipped"] = session.get("skipped", 0) + 1
         await _voice_play_next(guild_id)
         return
     generation = session.get("gen", "")
-    vc.play(source, after=lambda _error: _voice_after(guild_id, generation))
+    try:
+        vc.play(source, after=lambda _error: _voice_after(guild_id, generation))
+    except Exception:
+        # Playing itself failed (bad source, client gone) — skip
+        # that ayah and try the next one, same as a bad source.
+        session["skipped"] = session.get("skipped", 0) + 1
+        await _voice_play_next(guild_id)
+        return
+    session["played"] = True
 
 
 def voice_stop(guild_id: int) -> bool:
@@ -4991,7 +4986,12 @@ def voice_stop(guild_id: int) -> bool:
     session["current"] = None
     vc = session.get("voice_client")
     if vc is not None and vc.is_playing():
-        vc.stop()
+        try:
+            vc.stop()
+        except Exception:
+            # A disconnected client must not turn a stop into a
+            # crash — the recitation is already marked stopped.
+            pass
     return True
 
 
@@ -5004,7 +5004,9 @@ async def voice_leave(guild_id: int) -> bool:
         return False
     try:
         await vc.disconnect()
-    except discord.DiscordException:
+    except Exception:
+        # Already gone, or the disconnect itself failed — either
+        # way the session is cleared and the bot is out.
         pass
     return True
 
@@ -5047,6 +5049,8 @@ async def voice_recite(guild, member, text_channel, surah_text, from_ayah, to_ay
         "loop": loop,
         "gen": uuid.uuid4().hex,
         "stopped": False,
+        "played": False,
+        "skipped": 0,
     }
     reciter = logic.QURAN_RECITERS.get(state.get("reciter_id", 1), "Reciter")
     await _voice_play_next(guild.id)
@@ -5198,7 +5202,6 @@ async def quran_translation_slash(interaction: discord.Interaction, name: str):
     tid = state.get("translation_id", 20)
     await interaction.response.send_message(
         embed=message_embed(f"Translation is now {logic.QURAN_TRANSLATIONS_EN[tid]}."),
-        ephemeral=True,
     )
 
 
@@ -5215,7 +5218,6 @@ async def quran_translations_slash(interaction: discord.Interaction):
             "/quran translation <name>. Quran.com has many more in other "
             "languages — ask for one and it can be added.",
         ),
-        ephemeral=True,
     )
 
 
@@ -5233,7 +5235,6 @@ async def quran_reciter_slash(interaction: discord.Interaction, name: str):
     rid = state.get("reciter_id", 1)
     await interaction.response.send_message(
         embed=message_embed(f"Reciter is now {logic.QURAN_RECITERS[rid]}."),
-        ephemeral=True,
     )
 
 
@@ -5248,7 +5249,6 @@ async def quran_reciters_slash(interaction: discord.Interaction):
             "\n".join(lines)
             + "\n\nChange yours with /quran reciter <name>.",
         ),
-        ephemeral=True,
     )
 
 
@@ -5278,7 +5278,6 @@ async def quran_bookmark_slash(interaction: discord.Interaction, reference: str,
     save_quran(state)
     await interaction.response.send_message(
         embed=message_embed(f"Bookmarked {logic.quran_validate_ref(reference)[0]}."),
-        ephemeral=True,
     )
 
 
@@ -5289,7 +5288,6 @@ async def quran_bookmarks_slash(interaction: discord.Interaction):
     if not bookmarks:
         await interaction.response.send_message(
             embed=keepsake_embed("Quran bookmarks", "No bookmarks yet. Save one with /quran bookmark 2:152."),
-            ephemeral=True,
         )
         return
     lines = []
@@ -5301,7 +5299,7 @@ async def quran_bookmarks_slash(interaction: discord.Interaction):
     if len(bookmarks) > PAGE_SIZE:
         body += f"\n\nShowing {PAGE_SIZE} of {len(bookmarks)}."
     await interaction.response.send_message(
-        embed=keepsake_embed("Quran bookmarks", body), ephemeral=True
+        embed=keepsake_embed("Quran bookmarks", body)
     )
 
 
@@ -5318,7 +5316,6 @@ async def quran_unbookmark_slash(interaction: discord.Interaction, reference: st
     save_quran(state)
     await interaction.response.send_message(
         embed=message_embed(f"Removed the bookmark for {logic.quran_validate_ref(reference)[0]}."),
-        ephemeral=True,
     )
 
 
@@ -5346,7 +5343,6 @@ async def quran_plan_slash(interaction: discord.Interaction, start: bool = False
                 "No plan running. Start one with /quran plan start:true — "
                 "one juz a day for 30 days.",
             ),
-            ephemeral=True,
         )
         return
     if finished:
@@ -5381,7 +5377,6 @@ async def quran_join_slash(interaction: discord.Interaction):
             "Joined voice",
             f"I joined {vc.channel.mention}. Recite with /quran recite 36.",
         ),
-        ephemeral=True,
     )
 
 
@@ -5402,7 +5397,7 @@ async def quran_recite_slash(
             embed=message_embed("Run this inside your server."), ephemeral=True
         )
         return
-    await interaction.response.defer(ephemeral=True)
+    await interaction.response.defer()
     title, body = await voice_recite(
         interaction.guild,
         interaction.user,
@@ -5415,7 +5410,7 @@ async def quran_recite_slash(
     if title is None:
         await interaction.followup.send(embed=message_embed(body), ephemeral=True)
         return
-    await interaction.followup.send(embed=keepsake_embed(title, body), ephemeral=True)
+    await interaction.followup.send(embed=keepsake_embed(title, body))
 
 
 @quran_group.command(name="stop", description="Stop the recitation, stay in the voice channel")
@@ -5427,7 +5422,7 @@ async def quran_stop_slash(interaction: discord.Interaction):
         return
     if voice_stop(interaction.guild.id):
         await interaction.response.send_message(
-            embed=message_embed("Recitation stopped."), ephemeral=True
+            embed=message_embed("Recitation stopped.")
         )
     else:
         await interaction.response.send_message(
@@ -5444,7 +5439,7 @@ async def quran_leave_slash(interaction: discord.Interaction):
         return
     if await voice_leave(interaction.guild.id):
         await interaction.response.send_message(
-            embed=message_embed("Left the voice channel."), ephemeral=True
+            embed=message_embed("Left the voice channel.")
         )
     else:
         await interaction.response.send_message(
@@ -5457,16 +5452,16 @@ bot.tree.add_command(quran_group)
 
 @bot.command(name="quran")
 async def quran_prefix(ctx: commands.Context, *args: str):
-    """!quran <what> — same as the /quran commands, in one prefix command."""
+    """,quran <what> — same as the /quran commands, in one prefix command."""
     state = load_quran()
     if not args:
         await ctx.send(embed=message_embed(
-            "Use !quran verse 2:152, !quran surah 36, !quran search mercy, "
-            "!quran random, !quran juz 1, !quran page 1, !quran audio 2:152, "
-            "!quran tafsir 2:152, !quran words 2:152, !quran info 36, "
-            "!quran daily, !quran bookmark 2:152, !quran bookmarks, "
-            "!quran plan, !quran translations, !quran join, "
-            "!quran recite 36, !quran stop, or !quran leave."
+            "Use ,quran verse 2:152, ,quran surah 36, ,quran search mercy, "
+            ",quran random, ,quran juz 1, ,quran page 1, ,quran audio 2:152, "
+            ",quran tafsir 2:152, ,quran words 2:152, ,quran info 36, "
+            ",quran daily, ,quran bookmark 2:152, ,quran bookmarks, "
+            ",quran plan, ,quran translations, ,quran join, "
+            ",quran recite 36, ,quran stop, or ,quran leave."
         ))
         return
     sub = args[0].lower()
@@ -5517,7 +5512,7 @@ async def quran_prefix(ctx: commands.Context, *args: str):
         lines = [f"{tid} — {name}" for tid, name in logic.QURAN_TRANSLATIONS_EN.items()]
         await ctx.send(embed=keepsake_embed(
             "Translations",
-            "\n".join(lines) + "\n\nSaheeh International is the default. Change it with !quran translation <name>.",
+            "\n".join(lines) + "\n\nSaheeh International is the default. Change it with ,quran translation <name>.",
         ))
     elif sub == "reciter" and rest:
         if logic.set_quran_reciter(state, " ".join(rest)):
@@ -5526,7 +5521,7 @@ async def quran_prefix(ctx: commands.Context, *args: str):
                 f"Reciter is now {logic.QURAN_RECITERS[state['reciter_id']]}."
             ))
         else:
-            await ctx.send(embed=message_embed("No reciter by that name. Try !quran reciters."))
+            await ctx.send(embed=message_embed("No reciter by that name. Try ,quran reciters."))
     elif sub == "reciters":
         lines = [f"{rid} — {name}" for rid, name in logic.QURAN_RECITERS.items()]
         await ctx.send(embed=keepsake_embed("Reciters", "\n".join(lines)))
@@ -5576,14 +5571,14 @@ async def quran_prefix(ctx: commands.Context, *args: str):
         elif status == "already":
             await ctx.send(embed=message_embed("That verse is already bookmarked."))
         elif status == "full":
-            await ctx.send(embed=message_embed("You have 30 bookmarks already. Remove one first with !quran unbookmark."))
+            await ctx.send(embed=message_embed("You have 30 bookmarks already. Remove one first with ,quran unbookmark."))
         else:
             save_quran(state)
             await ctx.send(embed=message_embed(f"Bookmarked {logic.quran_validate_ref(rest[0])[0]}."))
     elif sub == "bookmarks":
         bookmarks = state.get("bookmarks", [])
         if not bookmarks:
-            await ctx.send(embed=keepsake_embed("Quran bookmarks", "No bookmarks yet. Save one with !quran bookmark 2:152."))
+            await ctx.send(embed=keepsake_embed("Quran bookmarks", "No bookmarks yet. Save one with ,quran bookmark 2:152."))
             return
         lines = [
             f"[{logic.format_quran_bookmark(e)}]({logic.quran_verse_url(e.get('key', ''))})"
@@ -5607,33 +5602,33 @@ async def quran_prefix(ctx: commands.Context, *args: str):
             await ctx.send(embed=keepsake_embed(
                 "Quran in a Month",
                 "Starts today — Juz 1 today.\n\nOne juz a day for 30 days. "
-                "Check in with !quran plan, and read it with !quran juz 1.",
+                "Check in with ,quran plan, and read it with ,quran juz 1.",
             ))
             return
         day, juz, finished = logic.quran_plan_day(state, today)
         if day is None:
             await ctx.send(embed=keepsake_embed(
                 "Quran in a Month",
-                "No plan running. Start one with !quran plan start — one juz a day for 30 days.",
+                "No plan running. Start one with ,quran plan start — one juz a day for 30 days.",
             ))
         elif finished:
             await ctx.send(embed=keepsake_embed(
                 "Quran in a Month",
-                "You finished the 30 days. Start again with !quran plan start.",
+                "You finished the 30 days. Start again with ,quran plan start.",
             ))
         else:
             await ctx.send(embed=keepsake_embed(
                 "Quran in a Month",
-                f"Day {day} of 30 — Juz {juz} today.\n\nRead it with !quran juz {juz}.",
+                f"Day {day} of 30 — Juz {juz} today.\n\nRead it with ,quran juz {juz}.",
             ))
     else:
         await ctx.send(embed=message_embed(
-            "Use !quran verse 2:152, !quran surah 36, !quran search mercy, "
-            "!quran random, !quran juz 1, !quran page 1, !quran audio 2:152, "
-            "!quran tafsir 2:152, !quran words 2:152, !quran info 36, "
-            "!quran daily, !quran bookmark 2:152, !quran bookmarks, "
-            "!quran plan, !quran translations, !quran join, "
-            "!quran recite 36, !quran stop, or !quran leave."
+            "Use ,quran verse 2:152, ,quran surah 36, ,quran search mercy, "
+            ",quran random, ,quran juz 1, ,quran page 1, ,quran audio 2:152, "
+            ",quran tafsir 2:152, ,quran words 2:152, ,quran info 36, "
+            ",quran daily, ,quran bookmark 2:152, ,quran bookmarks, "
+            ",quran plan, ,quran translations, ,quran join, "
+            ",quran recite 36, ,quran stop, or ,quran leave."
         ))
 
 
@@ -5798,7 +5793,7 @@ pot_group = app_commands.Group(name="pot", description="See your pot challenges"
 @pot_group.command(name="status", description="See both pots: what is open, who did it, how many you finished")
 async def pot_status_slash(interaction: discord.Interaction):
     await interaction.response.send_message(
-        embed=pot_status_embed(load_pot()), ephemeral=True
+        embed=pot_status_embed(load_pot())
     )
 
 
@@ -5838,7 +5833,7 @@ async def game_pot_prefix(ctx: commands.Context):
 @bot.command(name="pot")
 async def pot_prefix(ctx: commands.Context, *args: str):
     if args and args[0].lower() != "status":
-        await ctx.send(embed=message_embed("Use `!pot status`, `!photo-pot`, or `!game-pot`."))
+        await ctx.send(embed=message_embed("Use `,pot status`, `,photo-pot`, or `,game-pot`."))
         return
     await ctx.send(embed=pot_status_embed(load_pot()))
 

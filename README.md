@@ -10,9 +10,8 @@ Everywhere in the code, logs and replies it is Keepsake.
 
 ## What it does — twenty-five things
 
-Both `!` and `,` work as prefixes for every command below, like
-Wild — `,vault list` is the same as `!vault list`, and `,help` is
-the same as `!help`.
+`,` works as the prefix for every command below — `,vault list`,
+`,help`, and so on. Slash commands work too.
 
 **1. Memory Vault**
 Every photo posted in #memories is saved automatically — who posted
@@ -21,14 +20,14 @@ Photos are grouped by month (`2026-12`).
 
 - `/vault list [month]` — see one month, e.g. `/vault list 2026-12`
 - `/vault search <word>` — search captions, names and dates
-- Prefix: `!vault`, `!vault 2026-12`, `!vault search beach`
+- Prefix: `,vault`, `,vault 2026-12`, `,vault search beach`
 
 **2. Photo Journal**
 Add a note to any photo.
 
 - `/journal add <note> [message link]` — no link means the most recent saved photo
 - `/journal view <message link>` — see the notes on a photo
-- Prefix: reply to a photo with `!journal your note`, or `!journal view <link>`
+- Prefix: reply to a photo with `,journal your note`, or `,journal view <link>`
 
 To copy a message link on a phone: hold the photo message,
 tap Share, then Copy Message Link.
@@ -39,17 +38,18 @@ Find, count, and download what is saved.
 - `/find <word or date>` — e.g. `/find beach`, `/find 2026-12`, `/find 2026-12-02`
 - `/backup` — how many photos, notes and letters are saved
 - `/export [month]` — downloads that month as a .txt list and a .json file
-- Prefix: `!find`, `!backup`, `!export`
+- Prefix: `,find`, `,backup`, `,export`
 
 **4. Private Letters**
 A sealed letter only the two of you can open.
 
 - `/letter write <text> [photo link]` — posts a sealed letter with an Open button
 - `/letters` — list sealed and opened letters
-- Prefix: `!letter <text>`, `!letters`
+- Prefix: `,letter <text>`, `,letters`
 
-Opening a letter shows it in a message only you can see, and marks
-it as opened. Anyone else who taps Open gets "This letter is not
+Opening a letter edits the sealed message in place to show the
+full letter, and the Open button goes away — it stays in the
+channel forever. Anyone else who taps Open gets "This letter is not
 for you."
 
 **5. Date Night**
@@ -61,7 +61,7 @@ clears so you can start a new one. Past picks are saved.
 - `/datenight add <idea>` — enter one idea (add as many as you like)
 - `/datenight list` — see both people's ideas
 - `/datenight pick` — pick one at random from both people's ideas
-- Prefix: `!datenight add <idea>`, `!datenight list`, `!datenight pick`
+- Prefix: `,datenight add <idea>`, `,datenight list`, `,datenight pick`
 
 **6. Movie Night**
 Same as date night, for movies — plus a rating after you watch it.
@@ -70,18 +70,18 @@ Same as date night, for movies — plus a rating after you watch it.
 - `/movienight list` — see both people's movies
 - `/movienight pick` — pick one at random, only once you both entered
 - `/movienight rate <1-5> [note]` — rate the movie that was picked
-- Prefix: `!movienight add <title>`, `!movienight list`, `!movienight pick`, `!movienight rate <1-5> [note]`
+- Prefix: `,movienight add <title>`, `,movienight list`, `,movienight pick`, `,movienight rate <1-5> [note]`
 
 **7. Love Notes**
 One short line each — text or voice. Text notes are one line,
 under 280 characters. Voice notes are saved, not transcribed:
 post a voice message in #love-notes and the bot saves the audio
-link, or reply to a voice message with `!lovenote` (add words
+link, or reply to a voice message with `,lovenote` (add words
 after it to use them as a caption).
 
 - `/lovenote add <text>` — save a one-line love note
 - `/lovenote list` — see recent love notes, text or voice, with a link to play the voice ones
-- Prefix: `!lovenote <text>`, `!lovenote list`, reply to a voice message with `!lovenote`
+- Prefix: `,lovenote <text>`, `,lovenote list`, reply to a voice message with `,lovenote`
 
 **8. Cook Together**
 Same both-entered pick as date night and movie night, for dishes.
@@ -92,7 +92,7 @@ it at the same time, then attach your photo to the dish.
 - `/cook list` — see both people's dishes
 - `/cook pick` — pick one at random, only once you both entered
 - `/cook done [message link]` — attach your cooked-it photo (link, or reply to the photo)
-- Prefix: `!cook add <dish>`, `!cook list`, `!cook pick`, `!cook done [link]`
+- Prefix: `,cook add <dish>`, `,cook list`, `,cook pick`, `,cook done [link]`
 
 **9. Reading Hour**
 A timer, then a favourite line each. Start it, read, and when the
@@ -107,7 +107,7 @@ one resumes.
 - `/reading line <text>` — share your favourite line when the timer rings
 - `/reading list` — see past reading hours
 - `/reading cancel` — stop a running timer
-- Prefix: `!reading start [minutes] [book]`, `!reading line <text>`, `!reading list`, `!reading cancel`
+- Prefix: `,reading start [minutes] [book]`, `,reading line <text>`, `,reading list`, `,reading cancel`
 
 **10. Future Home**
 Its own board, separate from the Memory Vault. Post a photo in
@@ -116,7 +116,7 @@ house, a room you like. It never mixes with the Vault.
 
 - `/home list` — see the board
 - `/home search <word>` — search it
-- Prefix: `!home`, `!home search <word>`
+- Prefix: `,home`, `,home search <word>`
 
 **11. Cozy with Pets**
 Pet photos, kept on their own. Three ways to save one: post a
@@ -125,7 +125,7 @@ command with a photo link and your pet's name.
 
 - `/pets add [message link] [pet name]` — save a photo as a pet memory
 - `/pets list` — see your pet photos
-- Prefix: `!pets add [link] [name]`, `!pets list`
+- Prefix: `,pets add [link] [name]`, `,pets list`
 
 **12. Sunset for Two**
 One sunset photo each, per day, side by side. Add yours, and the
@@ -135,7 +135,7 @@ a half pair is never shown as complete.
 - `/sunset add [message link] [place]` — save your sunset photo for today
 - `/sunset today` — see today's pair
 - `/sunset list` — see past sunset days
-- Prefix: `!sunset add [link] [place]`, `!sunset today`, `!sunset list`
+- Prefix: `,sunset add [link] [place]`, `,sunset today`, `,sunset list`
 
 **13. Favourite Verse**
 Share a verse and one line about it. The bot waits until both of
@@ -143,15 +143,17 @@ you shared, then saves the pair together.
 
 - `/verse add <reference> <line>` — e.g. `/verse add 2:152 Remember Me, and I will remember you`
 - `/verse list` — see past verse pairs
-- Prefix: `!verse add 2:152 your line`, `!verse list`
+- Prefix: `,verse add 2:152 your line`, `,verse list`
 
 **14. Dua for Each Other**
 A sealed dua, like a sealed letter — but only the person it was
 written for can open it. The person who wrote it cannot open it.
+Opening one edits the sealed message in place to show the full dua,
+and the Open button goes away — it stays in the channel forever.
 
 - `/dua add <text>` — write a short dua for the other person
 - `/dua list` — how many you sent and received, without showing the sealed words
-- Prefix: `!dua <text>`, `!dua list`
+- Prefix: `,dua <text>`, `,dua list`
 
 **15. Matching Outfits**
 One outfit photo each, per day, side by side. Same pair rule as
@@ -161,7 +163,7 @@ person" — a half pair is never shown as complete.
 - `/outfit add [message link]` — save your outfit photo for today
 - `/outfit today` — see today's pair
 - `/outfit list` — see past outfit days
-- Prefix: `!outfit add [link]`, `!outfit today`, `!outfit list`
+- Prefix: `,outfit add [link]`, `,outfit today`, `,outfit list`
 
 **16. Pray Together**
 Agree a time to pray together and the bot pings you both at that
@@ -171,7 +173,7 @@ time. The time is in your own city time if you set your city with
 - `/pray set <time>` — e.g. `/pray set 19:30` or `/pray set 7:30pm`
 - `/pray list` — see your agreed times
 - `/pray cancel [time]` — cancel one time, or all of them
-- Prefix: `!pray set 19:30`, `!pray list`, `!pray cancel [time]`
+- Prefix: `,pray set 19:30`, `,pray list`, `,pray cancel [time]`
 
 **17. Adhan — prayer times in your own city**
 You live in different cities, so each of you sets your own city
@@ -192,7 +194,7 @@ goes for the `/pray` agreed-time ping: channel and DMs both.
 - `/adhan next` — the next prayer for each of you
 - `/adhan methods` — the calculation methods (ISNA, method 2, is the default — it fits the US)
 - `/adhan off` — stop the pings for you
-- Prefix: `!adhan set <city>, <country>`, `!adhan today`, `!adhan next`, `!adhan methods`, `!adhan off`
+- Prefix: `,adhan set <city>, <country>`, `,adhan today`, `,adhan next`, `,adhan methods`, `,adhan off`
 
 **18. Dua List**
 A shared list of duas, separate from the sealed duas above. Post
@@ -202,7 +204,7 @@ answered when Allah answers it.
 - `/duas list` — see the shared list
 - `/duas search <word>` — search it
 - `/duas answered <message link>` — mark a dua as answered
-- Prefix: `!duas list`, `!duas search <word>`, `!duas answered <link>`
+- Prefix: `,duas list`, `,duas search <word>`, `,duas answered <link>`
 
 **19. Allah's Names**
 The 99 Names, in order, built into the bot — no API needed. One
@@ -213,7 +215,7 @@ shared.
 - `/names today` — the next Name and what it means
 - `/names learn <name> <what it means to you>` — share your reflection on today's Name
 - `/names list` — the Names you learned together, out of 99
-- Prefix: `!names today`, `!names learn Ar-Rahman | what it means to you`, `!names list`
+- Prefix: `,names today`, `,names learn Ar-Rahman | what it means to you`, `,names list`
 
 **20. Nikah Deen Prep — every 2 weeks**
 One deen goal for the next 14 days. You cannot set a new goal
@@ -224,7 +226,7 @@ mark it done for it to count as complete.
 - `/nikahprep check` — the goal and how many days are left
 - `/nikahprep done` — mark your part done
 - `/nikahprep cancel` — cancel the running goal
-- Prefix: `!nikahprep set <goal>`, `!nikahprep check`, `!nikahprep done`, `!nikahprep cancel`
+- Prefix: `,nikahprep set <goal>`, `,nikahprep check`, `,nikahprep done`, `,nikahprep cancel`
 
 **21. Surah Challenge**
 Memorise a short surah together. Surah names are whatever you
@@ -236,7 +238,7 @@ to mark it done to complete the challenge.
 - `/surah progress <verses>` — how many verses you learned so far
 - `/surah done` — mark it memorised
 - `/surah list` — past challenges
-- Prefix: `!surah challenge <surah>`, `!surah progress <verses>`, `!surah done`, `!surah list`
+- Prefix: `,surah challenge <surah>`, `,surah progress <verses>`, `,surah done`, `,surah list`
 
 **22. Quran — the whole Quran, from Quran.com**
 Everything is fetched on demand from the official Quran.com API v4
@@ -266,12 +268,12 @@ does not answer, the bot says so plainly and never invents text.
 - `/quran recite <surah> [from ayah] [to ayah]` — recite a surah (or part of it) in your voice channel, ayah by ayah, with the reciter you set above
 - `/quran stop` — stop the recitation, stay in the voice channel
 - `/quran leave` — leave the voice channel
-- Prefix: `!quran join`, `!quran recite 36`, `!quran stop`, `!quran leave` (`,` works too)
+- Prefix: `,quran join`, `,quran recite 36`, `,quran stop`, `,quran leave`
 - `/quran bookmark 2:152 [note]` — save a verse to return to
 - `/quran bookmarks` — your saved verses
 - `/quran unbookmark 2:152` — remove a saved verse
 - `/quran plan [start]` — Quran in a Month: one juz a day for 30 days
-- Prefix: `!quran verse 2:152`, `!quran surah 36`, `!quran search mercy`, and so on — one `!quran` command with the same words after it
+- Prefix: `,quran verse 2:152`, `,quran surah 36`, `,quran search mercy`, and so on — one `,quran` command with the same words after it
 
 It ties into what you already have: `/verse add` tells you to read
 the verse with `/quran verse`, and starting a `/surah challenge`
@@ -314,7 +316,7 @@ mat, and so on). Both of you have to do it before the next draw.
 
 - `/photo-pot` — draw one photo challenge at random
 - `/pot status` — see both pots: what is open, who did it, how many you finished
-- Prefix: `!photo-pot`, `!pot status`
+- Prefix: `,photo-pot`, `,pot status`
 
 **24. Game Pot**
 One command draws a random game for two from the 500-ideas list,
@@ -323,7 +325,7 @@ truths and a lie, 20 questions, Islamic trivia, hangman, Wordle
 together, and so on). Both of you have to do it before the next draw.
 
 - `/game-pot` — draw one game at random
-- Prefix: `!game-pot`
+- Prefix: `,game-pot`
 
 How a pot works: the draw picks at random with no repeats until
 all 50 are done, then it reshuffles and starts again. Only one
@@ -336,7 +338,7 @@ bot says so and the pot is free for the next draw. `/backup`
 counts how many pot challenges you finished together.
 
 **25. Paged help**
-`/help` (or `!help`, `,help`) opens on the category list, with
+`/help` (or `,help`) opens on the category list, with
 only a menu to pick a category — no Prev / Next on the first
 view. Pick a category and flip through its pages (10 commands
 per page) with Prev / Next; Next past the last page wraps back
@@ -344,7 +346,7 @@ to the first, and Prev before the first wraps to the last. The
 categories, in order, are: Memories, Couple, Deen, Quran,
 Letters & notes, Setup & help. Every command is on exactly one
 page. Each help shows only the form it was opened with:
-`,help` shows only `,` commands, `!help` only `!` commands,
+`,help` shows only `,` commands,
 `/help` only slash commands. In `,help`, Setup & help is only
 shown to the server owner — anyone else simply does not see it.
 The buttons keep working after a restart — the pager reads
@@ -374,9 +376,12 @@ your server, run `/quran join`, then `/quran recite 36 1 3`.
 You should hear the first three ayahs of Ya-Sin. Then
 `/quran stop` (the recitation stops, the bot stays) and
 `/quran leave` (the bot leaves). If it does not join, check
-the invite has Connect and Speak (re-invite if the bot was
+you are inside a voice channel when you run it, check the
+invite has Connect and Speak (re-invite if the bot was
 added before voice), and that Voice States is on in the
-Developer Portal.
+Developer Portal. If it still fails, the full error is in
+the Railway logs now — the bot prints it there instead of
+swallowing it.
 
 ## Auto-setup — one command
 
@@ -384,7 +389,7 @@ Developer Portal.
 /setup
 ```
 
-or `!setup`. It creates a category **Our Memories** with:
+or `,setup`. It creates a category **Our Memories** with:
 
 - #memories — post photos here, they get saved automatically
 - #journal — notes live here
@@ -397,7 +402,7 @@ or `!setup`. It creates a category **Our Memories** with:
 It reuses any of those that already exist, so running it twice is
 safe. No channel IDs, no config file, no manual setup.
 
-`/help` (or `!help`, `,help`) lists everything, one category per
+`/help` (or `,help`) lists everything, one category per
 page, with buttons to move and a menu to jump to a category.
 Errors are short, plain, and only visible to you.
 
@@ -418,6 +423,12 @@ Copied from Wild (`guard-fix/scripts/src/wild/embeds.ts`):
   too — the short text in the description of a colourless embed with
   no title. No plain-text replies anywhere.
 - Lists show 10 at a time, with "Showing 10 of 23." when there are more
+- Slash results stay in the channel: /vault list, /letters, /quran
+  verse and every other result is a normal public message both of
+  you can see, not a message only the person who ran it sees.
+  Only guards and short errors stay private — the sealed
+  letter/dua "not for you" replies, the run-inside-server guards,
+  and validation errors like a bad month or a bad reference.
 
 ## Permissions — invite
 
@@ -445,7 +456,7 @@ Intents to switch on in the Developer Portal, under Bot →
 Privileged Gateway Intents:
 
 - **Server Members Intent** — on
-- **Message Content Intent** — on (needed for `!` and `,` commands and photo detection)
+- **Message Content Intent** — on (needed for `,` commands and photo detection)
 
 Plus, on the same Bot page (not privileged, just below):
 
@@ -550,9 +561,9 @@ Portal and update the Railway variable.
 ### 6. Test each feature — 5 lines
 
 1. Vault: `/vault search beach` finds the photo you just posted.
-2. Journal: reply to that photo with `!journal our first beach day`, then `/journal view` with its message link.
+2. Journal: reply to that photo with `,journal our first beach day`, then `/journal view` with its message link.
 3. Safe Keeper: `/find 2026-12` finds it by month; `/export` downloads the month.
-4. Letters: `/letter write thinking of you` — tap Open on the sealed letter. It opens only for you.
+4. Letters: `/letter write thinking of you` — tap Open on the sealed letter. It opens in the channel and stays there.
 5. Date night: you add one idea with `/datenight add picnic`, she adds one with `/datenight add stargazing`, then `/datenight pick` — it picks one at random. Try `/datenight pick` with only one of you entered first: it says it is waiting.
 6. Movie night: same flow with `/movienight add`, `/movienight pick`, then `/movienight rate 5 loved it`.
 7. Love notes: `/lovenote add thinking of you`, then `/lovenote list`. Post a voice message in #love-notes and check `/lovenote list` again — it is saved with a link to play it.
@@ -578,7 +589,7 @@ Portal and update the Railway variable.
 
 ```
 keepsake/
-  bot.py            — Discord bot (slash + ! and , commands, auto-setup, letters, picks, love notes, cook, reading timer, home, pets, sunsets, verses, duas, outfits, pray, adhan, dua list, Names, nikah prep, surah challenges, Quran, photo pot, game pot, paged help)
+  bot.py            — Discord bot (slash + , commands, auto-setup, letters, picks, love notes, cook, reading timer, home, pets, sunsets, verses, duas, outfits, pray, adhan, dua list, Names, nikah prep, surah challenges, Quran, photo pot, game pot, paged help)
   logic.py          — pure logic: months, search, journal, letters, picks, love notes, cook, reading timer, pets, sunsets, verses, duas, outfits, pray, adhan, dua list, Names, nikah prep, surah challenges, Quran, pots (tested offline)
   tests/test_logic.py — offline unit tests, no token needed
   tests/test_reading_timer.py — offline test for the reading timer task (mocked 0.05s timer)
@@ -586,7 +597,7 @@ keepsake/
   tests/test_deen_features.py — offline tests for the dua list, Allah's Names, nikah prep (mocked dates) and surah challenges
   tests/test_quran.py — offline tests for the Quran.com integration (mocked API responses copied from real ones, no live API)
   tests/test_pot.py — offline tests for the photo pot and game pot (draws, no-repeat, both-done rule, reshuffle)
-  tests/test_help.py — offline tests for the `,` prefix and the paged help (coverage of all 90 slash commands, 10 per page, wrap-around, jump menu, setup hidden for non-owner in ,help, no / or ! in ,help, recognised button ids, the one-argument callback rule)
+  tests/test_help.py — offline tests for the `,` prefix and the paged help (coverage of all 90 slash commands, 10 per page, wrap-around, jump menu, setup hidden for non-owner in ,help, no / in ,help, recognised button ids, the one-argument callback rule)
   tests/test_voice.py — offline tests for voice recitation (range validation, audio URL building per ayah/reciter, join/leave/stop state machine, permission check, ffmpeg guard)
   tests/test_reminders.py — offline tests for the Adhan DM reminders (DM send, closed-DM failure, the adhan/pray loops call the DM helper)
   requirements.txt  — discord.py==2.7.1, PyNaCl==1.5.0 (voice encryption)
@@ -605,96 +616,96 @@ keepsake/
 
 | Command | What it does |
 |---|---|
-| `/setup` / `!setup` | Create #memories, #journal, #letters, #love-notes, #future-home, #pets, #dua-list |
-| `/help` / `!help` / `,help` | Paged help: category list first, then 10 commands per page (Setup only for the owner in `,help`) |
-| `/vault list [month]` / `!vault [month]` | One month's photos |
-| `/vault search <word>` / `!vault search <word>` | Search saved photos |
-| `/journal add <note> [link]` / reply `!journal <note>` | Add a note to a photo |
-| `/journal view <link>` / `!journal view <link>` | See notes on a photo |
-| `/find <word or date>` / `!find <word or date>` | Find a saved photo |
-| `/backup` / `!backup` | Counts of everything saved |
-| `/export [month]` / `!export [month]` | Download a month as .txt + .json |
-| `/letter write <text> [photo link]` / `!letter <text>` | Send a sealed letter |
-| `/letters` / `!letters` | List sealed and opened letters |
-| `/datenight add <idea>` / `!datenight add <idea>` | Enter a date-night idea |
-| `/datenight list` / `!datenight list` | See both people's ideas |
-| `/datenight pick` / `!datenight pick` | Pick one at random (both must have entered) |
-| `/movienight add <title>` / `!movienight add <title>` | Enter a movie |
-| `/movienight list` / `!movienight list` | See both people's movies |
-| `/movienight pick` / `!movienight pick` | Pick one at random (both must have entered) |
-| `/movienight rate <1-5> [note]` / `!movienight rate <1-5> [note]` | Rate the picked movie |
-| `/lovenote add <text>` / `!lovenote <text>` | Save a one-line love note |
-| `/lovenote list` / `!lovenote list` | See recent love notes (text or voice) |
-| `/cook add <dish>` / `!cook add <dish>` | Enter a dish to cook together |
-| `/cook list` / `!cook list` | See both people's dishes |
-| `/cook pick` / `!cook pick` | Pick a dish at random (both must have entered) |
-| `/cook done [link]` / `!cook done [link]` | Attach your cooked-it photo |
-| `/reading start [minutes] [book]` / `!reading start [minutes] [book]` | Start a reading timer (default 30 min) |
-| `/reading line <text>` / `!reading line <text>` | Share your favourite line when it rings |
-| `/reading list` / `!reading list` | See past reading hours |
-| `/reading cancel` / `!reading cancel` | Stop a running timer |
-| `/home list` / `!home` | See the future-home board |
-| `/home search <word>` / `!home search <word>` | Search the future-home board |
-| `/pets add [link] [name]` / `!pets add [link] [name]` | Save a photo as a pet memory |
-| `/pets list` / `!pets list` | See your pet photos |
-| `/sunset add [link] [place]` / `!sunset add [link] [place]` | Save your sunset photo for today |
-| `/sunset today` / `!sunset today` | See today's sunset pair |
-| `/sunset list` / `!sunset list` | See past sunset days |
-| `/verse add <reference> <line>` / `!verse add 2:152 <line>` | Share a verse + one line about it |
-| `/verse list` / `!verse list` | See past verse pairs |
-| `/dua add <text>` / `!dua <text>` | Sealed dua, only the other person can open it |
-| `/dua list` / `!dua list` | Sent and received duas, no sealed words shown |
-| `/outfit add [link]` / `!outfit add [link]` | Save your outfit photo for today |
-| `/outfit today` / `!outfit today` | See today's outfit pair |
-| `/outfit list` / `!outfit list` | See past outfit days |
-| `/pray set <time>` / `!pray set <time>` | Agree a time to pray together |
-| `/pray list` / `!pray list` | See agreed prayer times |
-| `/pray cancel [time]` / `!pray cancel [time]` | Cancel one time, or all |
-| `/adhan set <city> <country> [method]` / `!adhan set <city>, <country>` | Set your city for prayer times |
-| `/adhan today` / `!adhan today` | Both people's prayer times today |
-| `/adhan next` / `!adhan next` | The next prayer for each of you |
-| `/adhan methods` / `!adhan methods` | Calculation methods (ISNA = 2, default) |
-| `/adhan off` / `!adhan off` | Stop your prayer-time pings |
-| `/duas list` / `!duas list` | See the shared dua list |
-| `/duas search <word>` / `!duas search <word>` | Search the shared dua list |
-| `/duas answered <link>` / `!duas answered <link>` | Mark a dua as answered |
-| `/names today` / `!names today` | The next Name of Allah |
-| `/names learn <name> <reflection>` / `!names learn <name> | <reflection>` | Share what today's Name means to you |
-| `/names list` / `!names list` | Names you learned, out of 99 |
-| `/nikahprep set <goal>` / `!nikahprep set <goal>` | Set one deen goal for 14 days |
-| `/nikahprep check` / `!nikahprep check` | Goal + days left |
-| `/nikahprep done` / `!nikahprep done` | Mark your part done (both to complete) |
-| `/nikahprep cancel` / `!nikahprep cancel` | Cancel the running goal |
-| `/surah challenge <surah>` / `!surah challenge <surah>` | Start memorising a surah together |
-| `/surah progress <verses>` / `!surah progress <verses>` | Update verses learned |
-| `/surah done` / `!surah done` | Mark it memorised (both to complete) |
-| `/surah list` / `!surah list` | See past surah challenges |
-| `/quran verse 2:152` / `!quran verse 2:152` | One ayah: Arabic, transliteration, translation |
-| `/quran surah 36 [page]` / `!quran surah 36 [page]` | Read a surah, five verses at a time |
-| `/quran search <word>` / `!quran search <word>` | Search the Quran |
-| `/quran random` / `!quran random` | A random ayah |
-| `/quran juz 1 [page]` / `!quran juz 1 [page]` | Read a juz, five verses at a time |
-| `/quran page 1 [page]` / `!quran page 1 [page]` | Read a Mushaf page, five verses at a time |
-| `/quran audio 2:152 [reciter]` / `!quran audio 2:152 [reciter]` | A listen link for one ayah |
-| `/quran tafsir 2:152` / `!quran tafsir 2:152` | A short tafsir excerpt for one ayah |
-| `/quran words 2:152` / `!quran words 2:152` | One ayah, word by word |
-| `/quran info 36` / `!quran info 36` | A surah's background |
-| `/quran daily` / `!quran daily` | Today's verse, the same for both of you |
-| `/quran translation <name>` / `!quran translation <name>` | Set the translation |
-| `/quran translations` / `!quran translations` | The translations the bot can use |
-| `/quran reciter <name>` / `!quran reciter <name>` | Set the reciter for audio |
-| `/quran reciters` / `!quran reciters` | The reciters the bot can use |
-| `/quran join` / `!quran join` | Join the voice channel you are in |
-| `/quran recite <surah> [from] [to]` / `!quran recite <surah> [from] [to]` | Recite a surah in your voice channel, ayah by ayah |
-| `/quran stop` / `!quran stop` | Stop the recitation, stay in the voice channel |
-| `/quran leave` / `!quran leave` | Leave the voice channel |
-| `/quran bookmark 2:152 [note]` / `!quran bookmark 2:152 [note]` | Save a verse to return to |
-| `/quran bookmarks` / `!quran bookmarks` | Your saved verses |
-| `/quran unbookmark 2:152` / `!quran unbookmark 2:152` | Remove a saved verse |
-| `/quran plan [start]` / `!quran plan [start]` | Quran in a Month: one juz a day for 30 days |
-| `/photo-pot` / `!photo-pot` | Draw a random photo challenge (both have to do it) |
-| `/game-pot` / `!game-pot` | Draw a random game for two (both have to do it) |
-| `/pot status` / `!pot status` | Both pots: what is open, who did it, how many finished |
+| `/setup` / `,setup` | Create #memories, #journal, #letters, #love-notes, #future-home, #pets, #dua-list |
+| `/help` / `,help` | Paged help: category list first, then 10 commands per page (Setup only for the owner in `,help`) |
+| `/vault list [month]` / `,vault [month]` | One month's photos |
+| `/vault search <word>` / `,vault search <word>` | Search saved photos |
+| `/journal add <note> [link]` / reply `,journal <note>` | Add a note to a photo |
+| `/journal view <link>` / `,journal view <link>` | See notes on a photo |
+| `/find <word or date>` / `,find <word or date>` | Find a saved photo |
+| `/backup` / `,backup` | Counts of everything saved |
+| `/export [month]` / `,export [month]` | Download a month as .txt + .json |
+| `/letter write <text> [photo link]` / `,letter <text>` | Send a sealed letter |
+| `/letters` / `,letters` | List sealed and opened letters |
+| `/datenight add <idea>` / `,datenight add <idea>` | Enter a date-night idea |
+| `/datenight list` / `,datenight list` | See both people's ideas |
+| `/datenight pick` / `,datenight pick` | Pick one at random (both must have entered) |
+| `/movienight add <title>` / `,movienight add <title>` | Enter a movie |
+| `/movienight list` / `,movienight list` | See both people's movies |
+| `/movienight pick` / `,movienight pick` | Pick one at random (both must have entered) |
+| `/movienight rate <1-5> [note]` / `,movienight rate <1-5> [note]` | Rate the picked movie |
+| `/lovenote add <text>` / `,lovenote <text>` | Save a one-line love note |
+| `/lovenote list` / `,lovenote list` | See recent love notes (text or voice) |
+| `/cook add <dish>` / `,cook add <dish>` | Enter a dish to cook together |
+| `/cook list` / `,cook list` | See both people's dishes |
+| `/cook pick` / `,cook pick` | Pick a dish at random (both must have entered) |
+| `/cook done [link]` / `,cook done [link]` | Attach your cooked-it photo |
+| `/reading start [minutes] [book]` / `,reading start [minutes] [book]` | Start a reading timer (default 30 min) |
+| `/reading line <text>` / `,reading line <text>` | Share your favourite line when it rings |
+| `/reading list` / `,reading list` | See past reading hours |
+| `/reading cancel` / `,reading cancel` | Stop a running timer |
+| `/home list` / `,home` | See the future-home board |
+| `/home search <word>` / `,home search <word>` | Search the future-home board |
+| `/pets add [link] [name]` / `,pets add [link] [name]` | Save a photo as a pet memory |
+| `/pets list` / `,pets list` | See your pet photos |
+| `/sunset add [link] [place]` / `,sunset add [link] [place]` | Save your sunset photo for today |
+| `/sunset today` / `,sunset today` | See today's sunset pair |
+| `/sunset list` / `,sunset list` | See past sunset days |
+| `/verse add <reference> <line>` / `,verse add 2:152 <line>` | Share a verse + one line about it |
+| `/verse list` / `,verse list` | See past verse pairs |
+| `/dua add <text>` / `,dua <text>` | Sealed dua, only the other person can open it |
+| `/dua list` / `,dua list` | Sent and received duas, no sealed words shown |
+| `/outfit add [link]` / `,outfit add [link]` | Save your outfit photo for today |
+| `/outfit today` / `,outfit today` | See today's outfit pair |
+| `/outfit list` / `,outfit list` | See past outfit days |
+| `/pray set <time>` / `,pray set <time>` | Agree a time to pray together |
+| `/pray list` / `,pray list` | See agreed prayer times |
+| `/pray cancel [time]` / `,pray cancel [time]` | Cancel one time, or all |
+| `/adhan set <city> <country> [method]` / `,adhan set <city>, <country>` | Set your city for prayer times |
+| `/adhan today` / `,adhan today` | Both people's prayer times today |
+| `/adhan next` / `,adhan next` | The next prayer for each of you |
+| `/adhan methods` / `,adhan methods` | Calculation methods (ISNA = 2, default) |
+| `/adhan off` / `,adhan off` | Stop your prayer-time pings |
+| `/duas list` / `,duas list` | See the shared dua list |
+| `/duas search <word>` / `,duas search <word>` | Search the shared dua list |
+| `/duas answered <link>` / `,duas answered <link>` | Mark a dua as answered |
+| `/names today` / `,names today` | The next Name of Allah |
+| `/names learn <name> <reflection>` / `,names learn <name> | <reflection>` | Share what today's Name means to you |
+| `/names list` / `,names list` | Names you learned, out of 99 |
+| `/nikahprep set <goal>` / `,nikahprep set <goal>` | Set one deen goal for 14 days |
+| `/nikahprep check` / `,nikahprep check` | Goal + days left |
+| `/nikahprep done` / `,nikahprep done` | Mark your part done (both to complete) |
+| `/nikahprep cancel` / `,nikahprep cancel` | Cancel the running goal |
+| `/surah challenge <surah>` / `,surah challenge <surah>` | Start memorising a surah together |
+| `/surah progress <verses>` / `,surah progress <verses>` | Update verses learned |
+| `/surah done` / `,surah done` | Mark it memorised (both to complete) |
+| `/surah list` / `,surah list` | See past surah challenges |
+| `/quran verse 2:152` / `,quran verse 2:152` | One ayah: Arabic, transliteration, translation |
+| `/quran surah 36 [page]` / `,quran surah 36 [page]` | Read a surah, five verses at a time |
+| `/quran search <word>` / `,quran search <word>` | Search the Quran |
+| `/quran random` / `,quran random` | A random ayah |
+| `/quran juz 1 [page]` / `,quran juz 1 [page]` | Read a juz, five verses at a time |
+| `/quran page 1 [page]` / `,quran page 1 [page]` | Read a Mushaf page, five verses at a time |
+| `/quran audio 2:152 [reciter]` / `,quran audio 2:152 [reciter]` | A listen link for one ayah |
+| `/quran tafsir 2:152` / `,quran tafsir 2:152` | A short tafsir excerpt for one ayah |
+| `/quran words 2:152` / `,quran words 2:152` | One ayah, word by word |
+| `/quran info 36` / `,quran info 36` | A surah's background |
+| `/quran daily` / `,quran daily` | Today's verse, the same for both of you |
+| `/quran translation <name>` / `,quran translation <name>` | Set the translation |
+| `/quran translations` / `,quran translations` | The translations the bot can use |
+| `/quran reciter <name>` / `,quran reciter <name>` | Set the reciter for audio |
+| `/quran reciters` / `,quran reciters` | The reciters the bot can use |
+| `/quran join` / `,quran join` | Join the voice channel you are in |
+| `/quran recite <surah> [from] [to]` / `,quran recite <surah> [from] [to]` | Recite a surah in your voice channel, ayah by ayah |
+| `/quran stop` / `,quran stop` | Stop the recitation, stay in the voice channel |
+| `/quran leave` / `,quran leave` | Leave the voice channel |
+| `/quran bookmark 2:152 [note]` / `,quran bookmark 2:152 [note]` | Save a verse to return to |
+| `/quran bookmarks` / `,quran bookmarks` | Your saved verses |
+| `/quran unbookmark 2:152` / `,quran unbookmark 2:152` | Remove a saved verse |
+| `/quran plan [start]` / `,quran plan [start]` | Quran in a Month: one juz a day for 30 days |
+| `/photo-pot` / `,photo-pot` | Draw a random photo challenge (both have to do it) |
+| `/game-pot` / `,game-pot` | Draw a random game for two (both have to do it) |
+| `/pot status` / `,pot status` | Both pots: what is open, who did it, how many finished |
 
 ## Tests
 
@@ -707,7 +718,7 @@ python -m unittest discover -s tests -v
 ## Verified against
 
 discord.py 2.7.1 docs (discordpy.readthedocs.io): `commands.Bot`
-with `command_prefix="!"`, `intents.message_content = True`,
+with `command_prefix=","`, `intents.message_content = True`,
 `setup_hook` + `await bot.tree.sync()`, `@bot.tree.command`,
 `app_commands.Group`, `interaction.response.send_message(...,
 ephemeral=True)`, `discord.ui.View` with `timeout=None` and a

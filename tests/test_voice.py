@@ -79,6 +79,9 @@ class FakeVoiceClient:
         self.stopped = 0
         self.disconnected = False
         self.moved_to = None
+        self.move_error = None
+        self.stop_error = None
+        self.disconnect_error = None
 
     def is_connected(self):
         return self.connected
@@ -91,31 +94,40 @@ class FakeVoiceClient:
         self.played.append((source, after))
 
     def stop(self):
+        if self.stop_error is not None:
+            raise self.stop_error
         self.playing = False
         self.stopped += 1
 
     async def disconnect(self):
+        if self.disconnect_error is not None:
+            raise self.disconnect_error
         self.connected = False
         self.disconnected = True
 
     async def move_to(self, channel):
+        if self.move_error is not None:
+            raise self.move_error
         self.channel = channel
         self.moved_to = channel
 
 
 class FakeVoiceChannel:
-    def __init__(self, name="general", perms=None, vc=None):
+    def __init__(self, name="general", perms=None, vc=None, connect_error=None):
         self.name = name
         self.mention = f"<#{name}>"
         self._perms = perms or SimpleNamespace(connect=True, speak=True)
         self._vc = vc
         self.connect_calls = 0
+        self.connect_error = connect_error
 
     def permissions_for(self, member):
         return self._perms
 
     async def connect(self):
         self.connect_calls += 1
+        if self.connect_error is not None:
+            raise self.connect_error
         if self._vc is None:
             self._vc = FakeVoiceClient(self)
         return self._vc
@@ -328,6 +340,36 @@ class TestVoiceJoin(unittest.IsolatedAsyncioTestCase):
         self.assertIs(vc, existing)
         self.assertIs(existing.moved_to, new_channel)
 
+    async def test_connect_timeout_is_a_plain_error(self):
+        # The live failure: channel.connect() raised
+        # asyncio.TimeoutError on the voice handshake, which is
+        # NOT a discord.DiscordException — the old code only
+        # caught that, so the error escaped to the generic
+        # handler and the user got "Something went wrong." with
+        # no reason at all.
+        channel = FakeVoiceChannel(connect_error=asyncio.TimeoutError())
+        vc, error = await bot.voice_join(self._member(channel), self._guild())
+        self.assertIsNone(vc)
+        self.assertIn("could not join", error)
+        self.assertIn("TimeoutError", error)
+
+    async def test_connect_generic_error_is_a_plain_error(self):
+        channel = FakeVoiceChannel(connect_error=RuntimeError("boom"))
+        vc, error = await bot.voice_join(self._member(channel), self._guild())
+        self.assertIsNone(vc)
+        self.assertIn("could not join", error)
+        self.assertIn("RuntimeError", error)
+
+    async def test_move_failure_is_a_plain_error(self):
+        old_channel = FakeVoiceChannel("old")
+        new_channel = FakeVoiceChannel("new")
+        existing = FakeVoiceClient(old_channel)
+        existing.move_error = asyncio.TimeoutError()
+        vc, error = await bot.voice_join(self._member(new_channel), self._guild(existing))
+        self.assertIsNone(vc)
+        self.assertIn("could not move", error)
+        self.assertIn("TimeoutError", error)
+
 
 class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -426,6 +468,59 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_when_nothing_reciting(self):
         self.assertFalse(bot.voice_stop(123))
+
+    async def test_bad_audio_ends_with_a_plain_message(self):
+        # Every ayah's audio fails to load: the recitation must
+        # end with a plain "could not play" message, never a
+        # crash — and never a "Finished reciting" for something
+        # nobody heard.
+        channel, guild, member, text = self._setup()
+        with mock.patch.object(
+            bot, "make_ffmpeg_source", side_effect=Exception("bad url")
+        ):
+            title, body = await bot.voice_recite(guild, member, text, "36", 1, 3, {"reciter_id": 1})
+        self.assertIsNotNone(title)
+        self.assertEqual(len(text.sent), 1)
+        self.assertIn("could not play", text.sent[0]["embed"].description)
+        self.assertNotEqual(text.sent[0]["embed"].title, "Finished reciting")
+
+    async def test_one_bad_ayah_is_skipped(self):
+        # Only the first ayah's audio fails: it is skipped and
+        # the rest still play, in order, ending with "Finished".
+        channel, guild, member, text = self._setup()
+
+        def source_for(url):
+            if "036001.mp3" in url:
+                raise Exception("bad url")
+            return FakeSource(url)
+
+        with mock.patch.object(bot, "make_ffmpeg_source", side_effect=source_for):
+            title, body = await bot.voice_recite(guild, member, text, "36", 1, 3, {"reciter_id": 1})
+        self.assertIsNotNone(title)
+        vc = bot.voice_sessions[123]["voice_client"]
+        self.assertEqual(len(vc.played), 1)
+        self.assertEqual(vc.played[0][0].url, "https://verses.quran.com/AbdulBaset/Murattal/mp3/036002.mp3")
+        await self._advance(vc)
+        self.assertEqual(len(vc.played), 2)
+        self.assertEqual(vc.played[1][0].url, "https://verses.quran.com/AbdulBaset/Murattal/mp3/036003.mp3")
+        await self._advance(vc)
+        self.assertEqual(len(text.sent), 1)
+        self.assertEqual(text.sent[0]["embed"].title, "Finished reciting")
+
+    async def test_stop_on_a_broken_client_does_not_crash(self):
+        channel, guild, member, text = self._setup()
+        await bot.voice_recite(guild, member, text, "36", 1, 3, {"reciter_id": 1})
+        vc = bot.voice_sessions[123]["voice_client"]
+        vc.stop_error = RuntimeError("client gone")
+        self.assertTrue(bot.voice_stop(123))
+
+    async def test_leave_when_disconnect_raises(self):
+        channel, guild, member, text = self._setup()
+        await bot.voice_recite(guild, member, text, "36", 1, 3, {"reciter_id": 1})
+        vc = bot.voice_sessions[123]["voice_client"]
+        vc.disconnect_error = RuntimeError("client gone")
+        self.assertTrue(await bot.voice_leave(123))
+        self.assertNotIn(123, bot.voice_sessions)
 
     async def test_leave_leaves_and_clears(self):
         channel, guild, member, text = self._setup()

@@ -2950,10 +2950,10 @@ def pot_completed_count(store: dict) -> int:
 #   category's pages only, wrapping at the ends.
 # - One short line per command, no intro paragraphs, no filler.
 # - The help is prefix-aware: the form shown matches how it was
-#   opened — ,help shows only , commands, !help only ! commands,
-#   /help only / commands. No mention of the other forms anywhere.
+#   opened — ,help shows only , commands, /help only /
+#   commands. No mention of the other form anywhere.
 # - Setup is only shown to the server owner when ,help is used.
-#   For /help and !help it is shown to everyone, as before.
+#   For /help it is shown to everyone, as before.
 # - "Safe Keeper" is not a command of its own — it is find +
 #   backup + export, and those three are the entries. "pot
 #   status" sits on Memories with photo-pot (it covers both
@@ -2962,15 +2962,16 @@ def pot_completed_count(store: dict) -> int:
 #   not on "Letters & notes". Deen was too big for one page, so
 #   Quran has its own category.
 
-COMMAND_PREFIXES = ("!", ",")
+COMMAND_PREFIXES = (",",)
 
 
 def is_command_message(text: str | None) -> bool:
-    """True when a message starts with a command prefix (! or ,).
+    """True when a message starts with a command prefix (, only).
 
     Used by the on_message guards (dua-list, reading lines, pot
-    replies) so a command typed with either prefix is never mistaken
-    for a dua, a reading line, or a pot reply.
+    replies) so a command typed with , is never mistaken for a
+    dua, a reading line, or a pot reply. A message starting with
+    ! is ordinary text now — ! is not a prefix any more.
     """
     stripped = (text or "").strip()
     return any(stripped.startswith(prefix) for prefix in COMMAND_PREFIXES)
@@ -2978,7 +2979,7 @@ def is_command_message(text: str | None) -> bool:
 
 # Flavours of help: which prefix the help was opened with, and
 # therefore which form every command line shows.
-HELP_FLAVOURS = {"slash": "/", "bang": "!", "comma": ","}
+HELP_FLAVOURS = {"slash": "/", "comma": ","}
 HELP_PAGE_SIZE = 10
 
 HELP_CATEGORIES = [
@@ -3120,7 +3121,7 @@ HELP_CATEGORIES = [
 def help_visible_categories(show_setup: bool) -> list:
     """The categories help shows. The Setup & help category is only
     there when show_setup is True — for ,help that means the
-    invoker is the server owner; for /help and !help it is always
+    invoker is the server owner; for /help it is always
     True, as before."""
     if show_setup:
         return list(HELP_CATEGORIES)
