@@ -437,21 +437,39 @@ class TestVoiceReadinessLog(unittest.TestCase):
             bot.log_voice_readiness()
         return out.getvalue()
 
+    @staticmethod
+    def _block_nacl_import():
+        """Patch the builtin import so `import nacl` raises
+        ModuleNotFoundError, like a host without PyNaCl."""
+        real_import = __import__
+
+        def fake_import(name, *args, **kwargs):
+            if name == "nacl":
+                raise ModuleNotFoundError("No module named 'nacl'")
+            return real_import(name, *args, **kwargs)
+
+        return mock.patch("builtins.__import__", side_effect=fake_import)
+
     def test_all_missing_prints_without_raising(self):
         # Host with no ffmpeg, no opus, no nacl at all — the
-        # line still prints, and nothing raises.
+        # line still prints, and nothing raises. The nacl
+        # part now carries the real import error.
         with mock.patch.object(bot.shutil, "which", return_value=None), \
                 mock.patch.object(bot, "voice_ensure_opus", return_value="opus missing"), \
                 mock.patch.object(bot.discord.opus, "is_loaded", return_value=False), \
-                mock.patch("importlib.util.find_spec", return_value=None):
+                self._block_nacl_import():
             printed = self._run_log()
-        self.assertIn("Voice ready: ffmpeg=no opus=no nacl=no", printed)
+        self.assertIn(
+            "Voice ready: ffmpeg=no opus=no nacl=no (No module named 'nacl')",
+            printed,
+        )
 
     def test_all_present_prints_yes(self):
+        # nacl really imports in this environment (PyNaCl is
+        # installed here), so no import mock is needed.
         with mock.patch.object(bot.shutil, "which", return_value="/usr/bin/ffmpeg"), \
                 mock.patch.object(bot, "voice_ensure_opus", return_value=None), \
-                mock.patch.object(bot.discord.opus, "is_loaded", return_value=True), \
-                mock.patch("importlib.util.find_spec", return_value=object()):
+                mock.patch.object(bot.discord.opus, "is_loaded", return_value=True):
             printed = self._run_log()
         self.assertIn("Voice ready: ffmpeg=yes opus=yes nacl=yes", printed)
 
@@ -461,6 +479,29 @@ class TestVoiceReadinessLog(unittest.TestCase):
         with mock.patch.object(bot.shutil, "which", side_effect=RuntimeError("boom")):
             printed = self._run_log()
         self.assertEqual(printed, "")
+
+    def test_nacl_status_yes_when_importable(self):
+        self.assertEqual(bot._nacl_status(), "yes")
+
+    def test_nacl_status_no_carries_the_import_error(self):
+        with self._block_nacl_import():
+            self.assertEqual(
+                bot._nacl_status(), "no (No module named 'nacl')"
+            )
+
+    def test_nacl_status_reason_is_capped_and_one_line(self):
+        real_import = __import__
+
+        def fake_import(name, *args, **kwargs):
+            if name == "nacl":
+                raise ModuleNotFoundError("x" * 200 + "\nsecond line")
+            return real_import(name, *args, **kwargs)
+
+        with mock.patch("builtins.__import__", side_effect=fake_import):
+            status = bot._nacl_status()
+        self.assertTrue(status.startswith("no ("))
+        self.assertNotIn("\n", status)
+        self.assertLessEqual(len(status), len("no (") + 120 + 1)
 
 
 class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):

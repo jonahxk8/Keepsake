@@ -385,15 +385,21 @@ swallowing it.
 
 **If joining says RuntimeError:** the message in Discord now
 names the cause. If it says "PyNaCl library is not
-installed", Railway did not install PyNaCl from
-`requirements.txt`. The fix is a fresh deploy from the GitHub
-push — Deployments → Redeploy does NOT rebuild the image, so
-it will not pick up the missing package; push the new version
-to GitHub (or start a fresh deploy from the repo) and check
-the Deployments build log shows PyNaCl being installed. The
-bot also prints one line at startup in the Railway logs —
+installed", the Railway build did not install PyNaCl — that
+happened on v9.1 even though `requirements.txt` lists it, so
+`nixpacks.toml` now has an explicit `[phases.install]` step
+that installs the requirements and then PyNaCl itself (the
+provider's default install step is no longer trusted to do
+it). The fix is a fresh deploy from the GitHub push —
+Deployments → Redeploy does NOT rebuild the image, so it will
+not pick up the missing package; push the new version to
+GitHub (or start a fresh deploy from the repo) and check the
+Deployments build log shows PyNaCl being installed. The bot
+also prints one line at startup in the Railway logs —
 "Voice ready: ffmpeg=yes opus=yes nacl=yes" — which shows
-directly whether ffmpeg, opus and PyNaCl are on the host.
+directly whether ffmpeg, opus and PyNaCl are on the host, and
+when nacl is missing it now says why, e.g.
+"nacl=no (No module named 'nacl')".
 
 ## Auto-setup — one command
 
@@ -613,7 +619,7 @@ keepsake/
   tests/test_voice.py — offline tests for voice recitation (range validation, audio URL building per ayah/reciter, join/leave/stop state machine, permission check, ffmpeg guard)
   tests/test_reminders.py — offline tests for the Adhan DM reminders (DM send, closed-DM failure, the adhan/pray loops call the DM helper)
   requirements.txt  — discord.py==2.7.1, PyNaCl==1.5.0 (voice encryption)
-  nixpacks.toml     — Railway build config: adds ffmpeg and libopus for voice
+  nixpacks.toml     — Railway build config: adds ffmpeg and libopus for voice, and an explicit install step (requirements + PyNaCl) so the build cannot skip it
   Procfile          — worker: python bot.py
   railway.json      — Railway Nixpacks worker config
   .python-version   — 3.12

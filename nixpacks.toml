@@ -3,15 +3,36 @@
 # Voice recitation needs two things on the host that Nixpacks
 # does not provide by default: an ffmpeg binary (discord.py
 # plays audio through it) and the opus library (discord.py
-# encodes voice with it). This file adds both.
+# encodes voice with it). [phases.setup] adds both.
 #
 # The "..." in nixPkgs is required — without it, the provider's
 # default packages are replaced instead of extended. nixLibs
 # adds libraries to the runtime library path, which is what
 # ctypes / discord.opus needs to find libopus.
 #
-# PyNaCl (voice encryption) is in requirements.txt.
+# [phases.install] is explicit on purpose, not left to the
+# provider default. The provider's default install is
+# "python -m venv --copies /opt/venv && . /opt/venv/bin/activate
+# && pip install -r requirements.txt" — and the live v9.1 host
+# still could not import nacl ("PyNaCl library needed in order
+# to use voice"), so the build was evidently not installing
+# PyNaCl from requirements.txt. This phase does the exact same
+# venv + requirements install the provider would do, and then
+# installs PyNaCl==1.5.0 explicitly as well, so the build log
+# shows it being installed. Defining [phases.install] here
+# REPLACES the provider's install commands (per the Nixpacks
+# docs, file values override provider values), which is why the
+# venv creation, the /opt/venv/bin path and the pip cache are
+# all spelled out here instead of assumed.
 
 [phases.setup]
 nixPkgs = ["...", "ffmpeg"]
 nixLibs = ["libopus"]
+
+[phases.install]
+cmds = [
+  "python -m venv --copies /opt/venv && . /opt/venv/bin/activate && pip install -r requirements.txt",
+  ". /opt/venv/bin/activate && pip install PyNaCl==1.5.0",
+]
+paths = ["/opt/venv/bin"]
+cacheDirectories = ["/root/.cache/pip"]

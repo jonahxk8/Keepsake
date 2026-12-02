@@ -1062,6 +1062,18 @@ async def adhan_loop() -> None:
     await adhan_check_once()
 
 
+def _nacl_status() -> str:
+    """'yes' when PyNaCl imports, or 'no (<why>)' — the why is
+    the real import error, so Railway logs say exactly what is
+    wrong instead of just nacl=no."""
+    try:
+        import nacl  # noqa: F401
+        return "yes"
+    except Exception as exc:
+        reason = " ".join(str(exc).split())
+        return f"no ({reason[:120]})" if reason else "no"
+
+
 def log_voice_readiness() -> None:
     """Print one startup line: ffmpeg / opus / nacl. This is how
     we confirm from Railway logs whether PyNaCl is actually
@@ -1069,11 +1081,10 @@ def log_voice_readiness() -> None:
     showed the exception class in Discord. Never raises: a
     logging failure must not break startup."""
     try:
-        import importlib.util
         ffmpeg = "yes" if shutil.which("ffmpeg") else "no"
         voice_ensure_opus()
         opus = "yes" if discord.opus.is_loaded() else "no"
-        nacl = "yes" if importlib.util.find_spec("nacl") is not None else "no"
+        nacl = _nacl_status()
         print(f"Voice ready: ffmpeg={ffmpeg} opus={opus} nacl={nacl}")
     except Exception:
         pass
