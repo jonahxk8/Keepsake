@@ -2936,20 +2936,31 @@ def pot_completed_count(store: dict) -> int:
 
 # ---------------------------------------------------------------- help pages
 #
-# The paged help. HELP_PAGES is the single source of truth for what
-# /help (and !help / ,help) shows: page 0 is the index, then one page
-# per category. Every slash command the bot registers appears on
-# exactly one page — tests/test_help.py checks that against the live
-# command tree, so adding a command without adding it here fails a test.
+# The paged help. HELP_CATEGORIES is the single source of truth for
+# what help shows: one category per group of commands, each category
+# split into pages of HELP_PAGE_SIZE (10) commands. Every slash
+# command the bot registers appears on exactly one category page —
+# tests/test_help.py checks that against the live command tree, so
+# adding a command without adding it here fails a test.
 #
-# Grouping notes (Elijah's categories, adjusted so nothing appears
-# twice): the sealed dua lives on "Letters & notes" with the sealed
-# letters, not on "Deen"; love notes live on "Couple", not on
-# "Letters & notes". "Safe Keeper" is not a command of its own — it
-# is find + backup + export, so it is named in the Memories intro
-# and those three commands are the entries. "pot status" sits on
-# Memories with photo-pot (it covers both pots). Deen was too big
-# for one page, so Quran has its own page.
+# How it looks (Elijah's rules, kept minimalist and sleek):
+# - The index is just the category list and the select menu. No
+#   Prev / Next on the index — there is nothing to flip through
+#   yet. Inside a category, Prev / Next flip through that
+#   category's pages only, wrapping at the ends.
+# - One short line per command, no intro paragraphs, no filler.
+# - The help is prefix-aware: the form shown matches how it was
+#   opened — ,help shows only , commands, !help only ! commands,
+#   /help only / commands. No mention of the other forms anywhere.
+# - Setup is only shown to the server owner when ,help is used.
+#   For /help and !help it is shown to everyone, as before.
+# - "Safe Keeper" is not a command of its own — it is find +
+#   backup + export, and those three are the entries. "pot
+#   status" sits on Memories with photo-pot (it covers both
+#   pots). The sealed dua lives on "Letters & notes" with the
+#   sealed letters, not on "Deen"; love notes live on "Couple",
+#   not on "Letters & notes". Deen was too big for one page, so
+#   Quran has its own category.
 
 COMMAND_PREFIXES = ("!", ",")
 
@@ -2965,28 +2976,16 @@ def is_command_message(text: str | None) -> bool:
     return any(stripped.startswith(prefix) for prefix in COMMAND_PREFIXES)
 
 
-HELP_PAGES = [
-    {
-        "key": "index",
-        "menu": "All categories",
-        "title": "Keepsake — help",
-        "intro": (
-            "Everything Keepsake does, in pages. Use the buttons below "
-            "to move, or the menu to jump to a category.\n\n"
-            "Slash, ! and , all work — /vault list, !vault list and "
-            ",vault list are the same command."
-        ),
-        "entries": [],
-    },
+# Flavours of help: which prefix the help was opened with, and
+# therefore which form every command line shows.
+HELP_FLAVOURS = {"slash": "/", "bang": "!", "comma": ","}
+HELP_PAGE_SIZE = 10
+
+HELP_CATEGORIES = [
     {
         "key": "memories",
         "menu": "Memories",
         "title": "Keepsake — Memories",
-        "intro": (
-            "Photos in #memories are saved automatically. Safe Keeper "
-            "is find, backup and export — find a photo fast, count what "
-            "is saved, download a month as a list."
-        ),
         "entries": [
             ("vault list", "see one month of saved photos"),
             ("vault search", "search captions, names and dates"),
@@ -3010,11 +3009,6 @@ HELP_PAGES = [
         "key": "couple",
         "menu": "Couple",
         "title": "Keepsake — Couple",
-        "intro": (
-            "Things for the two of you to do together. For date night, "
-            "movie night and cook, you both enter ideas and the bot "
-            "picks one at random."
-        ),
         "entries": [
             ("datenight add", "enter a date-night idea"),
             ("datenight list", "see both people's ideas"),
@@ -3043,7 +3037,6 @@ HELP_PAGES = [
         "key": "deen",
         "menu": "Deen",
         "title": "Keepsake — Deen",
-        "intro": "Deen, together.",
         "entries": [
             ("verse add", "share a verse and one line about it"),
             ("verse list", "see past verse pairs"),
@@ -3061,7 +3054,7 @@ HELP_PAGES = [
             ("surah progress", "update how many verses you learned"),
             ("surah done", "mark it memorised, both of you to complete it"),
             ("surah list", "see past surah challenges"),
-            ("adhan set", "set your city, e.g. Coachella, United States"),
+            ("adhan set", "set your city and country"),
             ("adhan today", "both people's prayer times for today, side by side"),
             ("adhan next", "the next prayer for each of you"),
             ("adhan methods", "the calculation methods, ISNA is the default"),
@@ -3075,10 +3068,6 @@ HELP_PAGES = [
         "key": "quran",
         "menu": "Quran",
         "title": "Keepsake — Quran",
-        "intro": (
-            "The whole Quran, from Quran.com. Five verses at a time, "
-            "never a wall of text."
-        ),
         "entries": [
             ("quran verse", "one ayah: Arabic, transliteration, translation"),
             ("quran surah", "read a surah, five verses at a time"),
@@ -3099,16 +3088,16 @@ HELP_PAGES = [
             ("quran bookmarks", "your saved verses"),
             ("quran unbookmark", "remove a saved verse"),
             ("quran plan", "Quran in a Month: one juz a day for 30 days"),
+            ("quran join", "join the voice channel you are in"),
+            ("quran recite", "recite a surah in voice, ayah by ayah"),
+            ("quran stop", "stop the recitation, stay in the channel"),
+            ("quran leave", "leave the voice channel"),
         ],
     },
     {
         "key": "letters",
         "menu": "Letters & notes",
         "title": "Keepsake — Letters & notes",
-        "intro": (
-            "Sealed things, only the two of you can open them. They "
-            "open in a message only you can see."
-        ),
         "entries": [
             ("letter write", "send a sealed letter"),
             ("letters", "list sealed and opened letters"),
@@ -3120,105 +3109,162 @@ HELP_PAGES = [
         "key": "setup",
         "menu": "Setup & help",
         "title": "Keepsake — Setup & help",
-        "intro": "First, run setup. Then use help any time.",
         "entries": [
             ("setup", "create the memory channels"),
-            ("help", "this help, page by page"),
+            ("help", "this help, category by category"),
         ],
     },
 ]
 
 
-def help_wrap_index(index: int) -> int:
-    """Wrap a page index into range: next past the last page goes
-    back to the index, prev before the index goes to the last page."""
-    return index % len(HELP_PAGES)
+def help_visible_categories(show_setup: bool) -> list:
+    """The categories help shows. The Setup & help category is only
+    there when show_setup is True — for ,help that means the
+    invoker is the server owner; for /help and !help it is always
+    True, as before."""
+    if show_setup:
+        return list(HELP_CATEGORIES)
+    return [c for c in HELP_CATEGORIES if c["key"] != "setup"]
 
 
-def help_page(index: int) -> dict:
-    """One help page, by 0-based index (wraps around the ends)."""
-    return HELP_PAGES[help_wrap_index(index)]
-
-
-def help_next_index(index: int) -> int:
-    """Next page, wrapping from the last page back to the index."""
-    return help_wrap_index(index + 1)
-
-
-def help_prev_index(index: int) -> int:
-    """Previous page, wrapping from the index back to the last page."""
-    return help_wrap_index(index - 1)
-
-
-def help_index_for_key(key: str) -> int | None:
-    """Page index for a category key, or None when there is none."""
-    for i, page in enumerate(HELP_PAGES):
-        if page["key"] == key:
-            return i
+def help_category(key: str) -> dict | None:
+    """One category by key, or None when there is none."""
+    for category in HELP_CATEGORIES:
+        if category["key"] == key:
+            return category
     return None
 
 
+def help_category_page_total(category: dict) -> int:
+    """How many 10-command pages one category splits into."""
+    return max(1, (len(category["entries"]) + HELP_PAGE_SIZE - 1) // HELP_PAGE_SIZE)
+
+
+def help_category_page_entries(category: dict, page: int) -> list:
+    """The (at most 10) entries on one page of a category. The page
+    wraps within the category."""
+    total = help_category_page_total(category)
+    page = page % total
+    start = page * HELP_PAGE_SIZE
+    return category["entries"][start:start + HELP_PAGE_SIZE]
+
+
 def help_all_slash_commands() -> list:
-    """Every slash command, in page order — one entry per command."""
+    """Every slash command, in category order — one entry per
+    command. Setup is always counted: it is a real slash command
+    even when ,help hides it from someone who is not the owner."""
     names = []
-    for page in HELP_PAGES:
-        names.extend(slash for slash, _ in page["entries"])
+    for category in HELP_CATEGORIES:
+        names.extend(slash for slash, _ in category["entries"])
     return names
 
 
-def help_page_title(index: int) -> str:
-    """Embed title for one help page."""
-    return help_page(index)["title"]
+def help_render_index(prefix: str, show_setup: bool) -> tuple[str, str]:
+    """The index: title + one line per visible category. Just the
+    list and the select menu — no Prev / Next, no intro, and only
+    the prefix this help was opened with."""
+    lines = ["Pick a category.", ""]
+    for category in help_visible_categories(show_setup):
+        total = help_category_page_total(category)
+        word = "page" if total == 1 else "pages"
+        lines.append(f"{category['menu']} — {total} {word}")
+    return "Keepsake — help", "\n".join(lines)
 
 
-def help_page_description(index: int) -> str:
-    """Embed description for one help page: its intro, then one line
-    per command with its slash and both prefix forms."""
-    page = help_page(index)
-    lines = [page["intro"]]
-    if page["key"] == "index":
-        lines.append("")
-        for i, category in enumerate(HELP_PAGES[1:], start=2):
-            lines.append(f"{category['menu']} — page {i}")
-        return "\n".join(lines)
-    lines.append("")
-    for slash, description in page["entries"]:
-        lines.append(f"/{slash} / !{slash} / ,{slash} — {description}")
-    return "\n".join(lines)
+def help_render_category(prefix: str, key: str, page: int, show_setup: bool) -> tuple[str, str] | None:
+    """One page of one category: title + at most 10 command lines,
+    each in the form this help was opened with, e.g.
+    ",vault list — see one month of saved photos". Returns None
+    when the category is hidden (setup for a non-owner) or does
+    not exist."""
+    if key == "setup" and not show_setup:
+        return None
+    category = help_category(key)
+    if category is None:
+        return None
+    total = help_category_page_total(category)
+    page = page % total
+    lines = [
+        f"{prefix}{slash} — {description}"
+        for slash, description in help_category_page_entries(category, page)
+    ]
+    return category["title"], "\n".join(lines)
 
 
-def help_footer_text(index: int) -> str:
-    """Embed footer for one help page. The pager reads the current
-    page back from this footer, so it still knows where it is after
-    a restart (see bot.HelpView)."""
-    wrapped = help_wrap_index(index)
-    return f"Page {wrapped + 1} of {len(HELP_PAGES)}"
+def help_footer_index() -> str:
+    """Footer for the index page. The pager reads the footer back
+    to know where it is, so it still knows after a restart."""
+    return "All categories"
 
 
-def help_page_from_footer(footer_text: str | None) -> int | None:
-    """Recover a 0-based page index from a help footer, or None when
-    the footer is missing or is not a help footer."""
+def help_footer_category(category: dict, page: int) -> str:
+    """Footer for one category page, e.g. "Memories — page 1 of 2"."""
+    total = help_category_page_total(category)
+    return f"{category['menu']} — page {page % total + 1} of {total}"
+
+
+def help_parse_footer(footer_text: str | None) -> tuple[str, int] | None:
+    """Recover where a help message is from its footer: ("index", 0),
+    or (category key, 0-based page in that category). None when the
+    footer is missing or is not a help footer."""
     if not footer_text:
         return None
-    match = re.search(r"Page\s+(\d+)\s+of\s+(\d+)", footer_text)
+    if footer_text.strip() == "All categories":
+        return ("index", 0)
+    match = re.search(r"^(.+?) — page (\d+) of (\d+)$", footer_text.strip())
     if match is None:
         return None
-    number = int(match.group(1))
-    total = int(match.group(2))
-    if total != len(HELP_PAGES) or not 1 <= number <= total:
-        return None
-    return number - 1
+    menu, number, total = match.group(1), int(match.group(2)), int(match.group(3))
+    for category in HELP_CATEGORIES:
+        if category["menu"] == menu and 1 <= number <= total:
+            # The total must match the category's real page count,
+            # with setup shown or hidden — either is a real footer.
+            if total in (help_category_page_total(category),):
+                return (category["key"], number - 1)
+    return None
+
+
+def help_next_page(key: str, page: int, show_setup: bool = True) -> int:
+    """Next page inside one category, wrapping at the end."""
+    category = help_category(key)
+    if category is None:
+        return 0
+    return (page + 1) % help_category_page_total(category)
+
+
+def help_prev_page(key: str, page: int, show_setup: bool = True) -> int:
+    """Previous page inside one category, wrapping at the start."""
+    category = help_category(key)
+    if category is None:
+        return 0
+    return (page - 1) % help_category_page_total(category)
 
 
 # ---------------------------------------------------------------- help buttons
 #
-# Every custom_id this bot uses, in one place. A button or menu whose
-# custom_id is not recognised here is a bug — in Wild, a global
-# interaction handler swallowed buttons it did not recognise and they
-# answered "That button isn't available anymore". This bot has no
-# global on_interaction handler at all (see bot.py), so component
-# interactions reach their view directly; this list is the check
-# that every custom_id belongs to a view that is registered.
+# Every custom_id this bot uses, in one place. A button or menu
+# whose custom_id is not recognised here is a bug — in Wild, a
+# global interaction handler swallowed buttons it did not
+# recognise and they answered "That button isn't available
+# anymore". This bot has no global on_interaction handler at all
+# (see bot.py), so component interactions reach their view
+# directly; this list is the check that every custom_id belongs
+# to a view that is registered.
+#
+# The help pager ids carry the flavour (which prefix the help was
+# opened with) after a colon, e.g. "keepsake_help_next:comma",
+# so the pager keeps rendering in that form after a restart.
+# The bare ids without a flavour are the old ones — still
+# recognised, so an old help message's buttons are not treated
+# as unknown, but nothing new uses them.
+
+HELP_BUTTON_KINDS = ("prev", "next", "jump")
+
+
+def help_button_id(kind: str, flavour: str) -> str:
+    """A help pager custom_id, e.g. "keepsake_help_next:comma"."""
+    return f"keepsake_help_{kind}:{flavour}"
+
 
 HELP_PREV_CUSTOM_ID = "keepsake_help_prev"
 HELP_NEXT_CUSTOM_ID = "keepsake_help_next"
@@ -3229,10 +3275,70 @@ RECOGNISED_BUTTON_PREFIXES = ("keepsake_open:", "keepsake_dua_open:")
 
 def is_recognised_button_custom_id(custom_id: str | None) -> bool:
     """True when a component custom_id belongs to a view this bot
-    registers: the fixed help pager ids, or a sealed letter / dua
-    Open button (keepsake_open:<id> / keepsake_dua_open:<id>)."""
+    registers: a help pager id (bare, or with a flavour suffix),
+    or a sealed letter / dua Open button
+    (keepsake_open:<id> / keepsake_dua_open:<id>)."""
     if not custom_id:
         return False
     if custom_id in HELP_BUTTON_IDS:
         return True
+    for kind in HELP_BUTTON_KINDS:
+        prefix = f"keepsake_help_{kind}:"
+        if custom_id.startswith(prefix):
+            return custom_id[len(prefix):] in HELP_FLAVOURS
     return any(custom_id.startswith(prefix) for prefix in RECOGNISED_BUTTON_PREFIXES)
+
+
+# ---------------------------------------------------------------- voice recitation
+#
+# Pure helpers for the bot joining voice and reciting Quran. The
+# audio itself comes from the Quran.com API (one request per
+# surah, audio for every ayah in it), and the playing happens in
+# bot.py with discord.py's voice client. Nothing here touches
+# Discord, so it is all testable offline.
+
+def quran_recite_range(surah_text, from_ayah=None, to_ayah=None) -> tuple[list, str | None]:
+    """Validate a recitation range: surah by number or name, first
+    and last ayah. Returns (["2:1", "2:2", ...], None), or
+    ([], error) when the surah or the range is not right. Defaults
+    are the whole surah."""
+    chapter = quran_chapter_by_name(surah_text)
+    if chapter is None:
+        return [], "No surah by that name or number. Try 36 or Ya-Sin."
+    total = chapter["verses_count"]
+    first = 1 if from_ayah is None else from_ayah
+    last = total if to_ayah is None else to_ayah
+    try:
+        first = int(first)
+        last = int(last)
+    except (TypeError, ValueError):
+        return [], f"Ayahs are numbers, 1 to {total} for {chapter['name_simple']}."
+    if not 1 <= first <= total:
+        return [], f"The first ayah has to be 1 to {total} for {chapter['name_simple']}."
+    if not 1 <= last <= total:
+        return [], f"The last ayah has to be 1 to {total} for {chapter['name_simple']}."
+    if first > last:
+        return [], "The first ayah has to come before the last one."
+    return [f"{chapter['id']}:{n}" for n in range(first, last + 1)], None
+
+
+def quran_recite_plan(verses: list) -> tuple[list, int]:
+    """A verse list (from parse_quran_verses) -> the recitation
+    queue: [(verse key, audio url)] in order, skipping any ayah
+    with no audio. Returns the queue and how many were skipped."""
+    queue = []
+    skipped = 0
+    for verse in verses or []:
+        key = verse.get("key") if isinstance(verse, dict) else None
+        url = verse.get("audio_url") if isinstance(verse, dict) else None
+        if key and url:
+            queue.append((key, url))
+        else:
+            skipped += 1
+    return queue, skipped
+
+
+def voice_permissions_ok(connect: bool, speak: bool) -> bool:
+    """True when the bot may join a voice channel and speak in it.
+    Both are needed — joining without Speak means silence."""
+    return bool(connect) and bool(speak)

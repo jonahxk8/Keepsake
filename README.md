@@ -181,14 +181,18 @@ are. Times come from the free Aladhan API
 a day per city. A background check runs every minute. Railway
 runs on UTC, so the bot uses the timezone Aladhan returns for
 your city — it never assumes server time is your time. If the
-API is down, it says so plainly and does not guess times.
+API is down, it says so plainly and does not guess times. The
+ping goes to the channel **and to your DMs**, so you get the
+reminder either way. If your DMs are closed, the channel ping
+still works — a closed DM never breaks the reminder. The same
+goes for the `/pray` agreed-time ping: channel and DMs both.
 
-- `/adhan set <city> <country> [method]` — e.g. `/adhan set Coachella United States`
+- `/adhan set <city> <country> [method]`
 - `/adhan today` — both people's prayer times for today, side by side
 - `/adhan next` — the next prayer for each of you
 - `/adhan methods` — the calculation methods (ISNA, method 2, is the default — it fits the US)
 - `/adhan off` — stop the pings for you
-- Prefix: `!adhan set Coachella, United States`, `!adhan today`, `!adhan next`, `!adhan methods`, `!adhan off`
+- Prefix: `!adhan set <city>, <country>`, `!adhan today`, `!adhan next`, `!adhan methods`, `!adhan off`
 
 **18. Dua List**
 A shared list of duas, separate from the sealed duas above. Post
@@ -258,6 +262,11 @@ does not answer, the bot says so plainly and never invents text.
 - `/quran translations` — the translations the bot can use
 - `/quran reciter <name>` — set the reciter for audio
 - `/quran reciters` — the reciters the bot can use
+- `/quran join` — the bot joins the voice channel you are in
+- `/quran recite <surah> [from ayah] [to ayah]` — recite a surah (or part of it) in your voice channel, ayah by ayah, with the reciter you set above
+- `/quran stop` — stop the recitation, stay in the voice channel
+- `/quran leave` — leave the voice channel
+- Prefix: `!quran join`, `!quran recite 36`, `!quran stop`, `!quran leave` (`,` works too)
 - `/quran bookmark 2:152 [note]` — save a verse to return to
 - `/quran bookmarks` — your saved verses
 - `/quran unbookmark 2:152` — remove a saved verse
@@ -327,14 +336,47 @@ bot says so and the pot is free for the next draw. `/backup`
 counts how many pot challenges you finished together.
 
 **25. Paged help**
-`/help` (or `!help`, `,help`) shows one category per page, with
-Prev / Next buttons and a menu to jump straight to a category.
-The pages, in order, are: all categories, Memories, Couple, Deen,
-Quran, Letters & notes, Setup & help. Every command is on exactly
-one page. Next past the last page wraps back to the start, and
-Prev before the start wraps to the last page. The buttons keep
-working after a restart — the pager reads the page back from the
-message itself.
+`/help` (or `!help`, `,help`) opens on the category list, with
+only a menu to pick a category — no Prev / Next on the first
+view. Pick a category and flip through its pages (10 commands
+per page) with Prev / Next; Next past the last page wraps back
+to the first, and Prev before the first wraps to the last. The
+categories, in order, are: Memories, Couple, Deen, Quran,
+Letters & notes, Setup & help. Every command is on exactly one
+page. Each help shows only the form it was opened with:
+`,help` shows only `,` commands, `!help` only `!` commands,
+`/help` only slash commands. In `,help`, Setup & help is only
+shown to the server owner — anyone else simply does not see it.
+The buttons keep working after a restart — the pager reads
+where it is back from the message itself.
+
+**26. Voice recitation — the bot joins your voice channel**
+`/quran join`, then `/quran recite 36` (or a range, e.g.
+`/quran recite 36 1 10`). The bot plays the recitation audio
+from Quran.com, ayah by ayah, in order, with the reciter set
+by `/quran reciter`. One recitation at a time — starting a new
+one stops the old one. `/quran stop` stops the recitation and
+stays in the channel; `/quran leave` leaves. When the last ayah
+finishes, the bot says so in the channel. If it does not have
+Connect and Speak in the voice channel, it says so plainly
+instead of crashing.
+
+Voice needs three things on the host: **PyNaCl** (in
+`requirements.txt`), an **ffmpeg** binary and the **opus**
+library. On Railway both come from `nixpacks.toml`, which adds
+ffmpeg and libopus to the image — nothing else to set up, but
+the first live voice test is the real check that it works (see
+below). The bot also needs the **Voice States** intent on, and
+the invite needs **Connect** and **Speak** — see Permissions.
+
+First live voice test, on your phone: join a voice channel in
+your server, run `/quran join`, then `/quran recite 36 1 3`.
+You should hear the first three ayahs of Ya-Sin. Then
+`/quran stop` (the recitation stops, the bot stays) and
+`/quran leave` (the bot leaves). If it does not join, check
+the invite has Connect and Speak (re-invite if the bot was
+added before voice), and that Voice States is on in the
+Developer Portal.
 
 ## Auto-setup — one command
 
@@ -381,13 +423,20 @@ Copied from Wild (`guard-fix/scripts/src/wild/embeds.ts`):
 
 Keepsake needs: Manage Channels (for /setup), View Channels,
 Send Messages, Embed Links, Attach Files, Read Message History,
-Add Reactions, Use Application Commands.
+Add Reactions, Use Application Commands, Connect and Speak (for
+`/quran join` and recitation in a voice channel).
 
 Shortcut invite URL (replace `YOUR_CLIENT_ID` with the application's client ID):
 
 ```
-https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot%20applications.commands&permissions=2147601488
+https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot%20applications.commands&permissions=2197933136
 ```
+
+The permissions integer is 2197933136 (the old one, 2147601488,
+plus Connect 16777216 and Speak 33554432). **If the bot was
+invited before voice was added, re-invite it with this URL** —
+changing the number in the docs does not change what an already
+invited bot can do.
 
 Or use the portal's URL generator and tick those permissions,
 with the `bot` and `applications.commands` scopes.
@@ -397,6 +446,10 @@ Privileged Gateway Intents:
 
 - **Server Members Intent** — on
 - **Message Content Intent** — on (needed for `!` and `,` commands and photo detection)
+
+Plus, on the same Bot page (not privileged, just below):
+
+- **Voice States Intent** — on (needed for `/quran join` and recitation — the bot has to see who is in a voice channel)
 
 ## Data — where photos are saved
 
@@ -451,7 +504,7 @@ the desktop site when a button is hidden on mobile.
 
 1. Open discord.com/developers/applications in your browser, tap New Application, name it **Keepsake**, tap Create.
 2. Tap Bot on the left, tap Reset Token, copy the token somewhere safe. Discord shows it once.
-3. On the same Bot page, under Privileged Gateway Intents, turn on **Server Members Intent** and **Message Content Intent**, tap Save Changes.
+3. On the same Bot page, under Privileged Gateway Intents, turn on **Server Members Intent** and **Message Content Intent**, and turn on **Voice States Intent** just below (needed for voice recitation), tap Save Changes.
 4. Tap OAuth2 on the left, then URL Generator. Tick `bot` and `applications.commands`, tick the permissions listed above, copy the URL at the bottom.
 5. Open that URL in a new tab, pick your private server, tap Authorise.
 
@@ -533,8 +586,11 @@ keepsake/
   tests/test_deen_features.py — offline tests for the dua list, Allah's Names, nikah prep (mocked dates) and surah challenges
   tests/test_quran.py — offline tests for the Quran.com integration (mocked API responses copied from real ones, no live API)
   tests/test_pot.py — offline tests for the photo pot and game pot (draws, no-repeat, both-done rule, reshuffle)
-  tests/test_help.py — offline tests for the `,` prefix and the paged help (coverage of all 86 slash commands, wrap-around, jump menu, recognised button ids, the one-argument callback rule)
-  requirements.txt  — discord.py==2.7.1
+  tests/test_help.py — offline tests for the `,` prefix and the paged help (coverage of all 90 slash commands, 10 per page, wrap-around, jump menu, setup hidden for non-owner in ,help, no / or ! in ,help, recognised button ids, the one-argument callback rule)
+  tests/test_voice.py — offline tests for voice recitation (range validation, audio URL building per ayah/reciter, join/leave/stop state machine, permission check, ffmpeg guard)
+  tests/test_reminders.py — offline tests for the Adhan DM reminders (DM send, closed-DM failure, the adhan/pray loops call the DM helper)
+  requirements.txt  — discord.py==2.7.1, PyNaCl==1.5.0 (voice encryption)
+  nixpacks.toml     — Railway build config: adds ffmpeg and libopus for voice
   Procfile          — worker: python bot.py
   railway.json      — Railway Nixpacks worker config
   .python-version   — 3.12
@@ -550,7 +606,7 @@ keepsake/
 | Command | What it does |
 |---|---|
 | `/setup` / `!setup` | Create #memories, #journal, #letters, #love-notes, #future-home, #pets, #dua-list |
-| `/help` / `!help` / `,help` | Paged help, one category per page |
+| `/help` / `!help` / `,help` | Paged help: category list first, then 10 commands per page (Setup only for the owner in `,help`) |
 | `/vault list [month]` / `!vault [month]` | One month's photos |
 | `/vault search <word>` / `!vault search <word>` | Search saved photos |
 | `/journal add <note> [link]` / reply `!journal <note>` | Add a note to a photo |
@@ -628,6 +684,10 @@ keepsake/
 | `/quran translations` / `!quran translations` | The translations the bot can use |
 | `/quran reciter <name>` / `!quran reciter <name>` | Set the reciter for audio |
 | `/quran reciters` / `!quran reciters` | The reciters the bot can use |
+| `/quran join` / `!quran join` | Join the voice channel you are in |
+| `/quran recite <surah> [from] [to]` / `!quran recite <surah> [from] [to]` | Recite a surah in your voice channel, ayah by ayah |
+| `/quran stop` / `!quran stop` | Stop the recitation, stay in the voice channel |
+| `/quran leave` / `!quran leave` | Leave the voice channel |
 | `/quran bookmark 2:152 [note]` / `!quran bookmark 2:152 [note]` | Save a verse to return to |
 | `/quran bookmarks` / `!quran bookmarks` | Your saved verses |
 | `/quran unbookmark 2:152` / `!quran unbookmark 2:152` | Remove a saved verse |

@@ -25,7 +25,7 @@ AMINA = 222
 
 
 def adhan_payload():
-    """Mock of a real Aladhan timingsByCity response for Coachella, US."""
+    """Mock of an Aladhan timingsByCity response."""
     return {
         "code": 200,
         "status": "OK",
@@ -247,11 +247,11 @@ class TestAdhan(unittest.TestCase):
     def test_set_user(self):
         settings = logic.new_adhan()
         user = logic.set_adhan_user(
-            settings, ELIJAH, "Elijah", "Coachella", "United States", 2, 1, 2,
+            settings, ELIJAH, "Elijah", "Example City", "United States", 2, 1, 2,
             "2026-12-02T10:00:00+00:00",
         )
         self.assertIsNotNone(user)
-        self.assertEqual(user["city"], "Coachella")
+        self.assertEqual(user["city"], "Example City")
         self.assertEqual(user["method"], 2)
         self.assertTrue(user["enabled"])
         self.assertEqual(logic.adhan_user(settings, ELIJAH)["country"], "United States")
@@ -259,7 +259,7 @@ class TestAdhan(unittest.TestCase):
     def test_set_user_bad_method(self):
         settings = logic.new_adhan()
         self.assertIsNone(
-            logic.set_adhan_user(settings, ELIJAH, "Elijah", "Coachella", "United States", 99, 1, 2, "2026-12-02T10:00:00+00:00")
+            logic.set_adhan_user(settings, ELIJAH, "Elijah", "Example City", "United States", 99, 1, 2, "2026-12-02T10:00:00+00:00")
         )
 
     def test_set_user_empty_city(self):
@@ -270,7 +270,7 @@ class TestAdhan(unittest.TestCase):
 
     def test_changing_city_clears_cache(self):
         settings = logic.new_adhan()
-        logic.set_adhan_user(settings, ELIJAH, "Elijah", "Coachella", "United States", 2, 1, 2, "2026-12-02T10:00:00+00:00")
+        logic.set_adhan_user(settings, ELIJAH, "Elijah", "Example City", "United States", 2, 1, 2, "2026-12-02T10:00:00+00:00")
         settings["cache"][str(ELIJAH)] = {"date": "2026-12-02", "timings": {}}
         logic.set_adhan_user(settings, ELIJAH, "Elijah", "Indio", "United States", 2, 1, 2, "2026-12-02T11:00:00+00:00")
         self.assertNotIn(str(ELIJAH), settings["cache"])
@@ -340,10 +340,10 @@ class TestAdhan(unittest.TestCase):
     def test_format_adhan_day(self):
         parsed = logic.parse_adhan_response(adhan_payload())
         text = logic.format_adhan_day(
-            {"user_name": "Elijah", "city": "Coachella", "country": "United States"},
+            {"user_name": "Elijah", "city": "Example City", "country": "United States"},
             parsed["timings"],
         )
-        self.assertIn("Coachella", text)
+        self.assertIn("Example City", text)
         self.assertIn("Fajr: 05:12", text)
         self.assertIn("Isha: 18:02", text)
 

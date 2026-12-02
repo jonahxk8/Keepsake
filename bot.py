@@ -27,15 +27,21 @@ Features (twenty-four now, plus auto-setup):
       demand): read a surah, one ayah, search, random ayah, juz,
       Mushaf page, audio, tafsir, word-by-word, verse of the day,
       bookmarks, a 30-day reading plan, and your translation,
-      reciter and tafsir choices.
+      reciter and tafsir choices. It can also join your voice
+      channel and recite a surah, ayah by ayah.
   23. Photo Pot — one command draws a random photo challenge from
       the 500-ideas list; both of you have to do it.
   24. Game Pot — one command draws a random game for two from the
       500-ideas list; both of you have to do it.
-  25. Paged help — /help (or !help, ,help) shows one category per
-      page, with Prev / Next buttons and a menu to jump to a
-      category. Both ! and , work as prefixes for every command,
+  25. Paged help — /help (or !help, ,help) opens on the category
+      list, with only the category menu. Pick a category and flip
+      through its pages of 10 with Prev / Next. Each help shows
+      only the form it was opened with (,help shows only ,
+      commands), and Setup is only shown to the server owner in
+      ,help. Both ! and , work as prefixes for every command,
       like Wild.
+  26. Adhan DMs — prayer-time pings go to the channel and to your
+      DMs, so you get the reminder either way.
 
 Setup is one command: /setup (or !setup, ,setup). It creates the category
 "Our Memories" with #memories, #journal, #letters and #love-notes, reusing any
@@ -47,9 +53,11 @@ Run: python bot.py   (needs DISCORD_TOKEN in the environment)
 from __future__ import annotations
 
 import asyncio
+import ctypes.util
 import io
 import json
 import os
+import shutil
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -111,6 +119,9 @@ PAGE_SIZE = 10
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
+# Voice states: the bot needs to see who is in a voice channel
+# before it can join one and recite. Not a privileged intent.
+intents.voice_states = True
 
 
 def now_iso() -> str:
@@ -545,102 +556,164 @@ def dua_sealed_embed(dua: dict) -> discord.Embed:
 # ---------------------------------------------------------------- paged help
 #
 # HelpView is persistent (timeout=None, fixed custom_ids) and is
-# re-registered in setup_hook, so Prev / Next and the category menu
-# keep working after a restart. It is stateless: the current page is
-# read back from the message's own embed footer ("Page X of 7"), so
-# a view re-registered after a restart still knows where it is.
+# re-registered in setup_hook, so the category menu and the Prev /
+# Next buttons keep working after a restart. It is stateless: the
+# current category and page are read back from the message's own
+# embed footer ("Memories — page 1 of 2" / "All categories"), so a
+# view re-registered after a restart still knows where it is.
+#
+# The flavour (which prefix the help was opened with: "slash",
+# "bang" or "comma") is baked into every custom_id, e.g.
+# "keepsake_help_next:comma", so after a restart the pager still
+# renders in that form. The index view has NO Prev / Next — only
+# the category select. Inside a category the view has Prev / Next
+# (flipping through that category's pages of 10, wrapping at the
+# ends) plus the same select to jump to another category.
+#
+# Setup is only shown to the server owner when the flavour is
+# "comma". That is decided fresh from each interaction (guild
+# owner vs the person tapping), never stored on the view.
 #
 # There is NO global on_interaction handler in this bot. That is
-# deliberate: in Wild, a global handler swallowed buttons it did not
-# recognise and they answered "That button isn't available anymore".
-# Component interactions here reach their view directly, and every
-# custom_id this bot uses is listed in
+# deliberate: in Wild, a global handler swallowed buttons it did
+# not recognise and they answered "That button isn't available
+# anymore". Component interactions here reach their view directly,
+# and every custom_id this bot uses is listed in
 # logic.is_recognised_button_custom_id (tested in test_help.py).
 #
 # Callback convention — do not break it: discord.py calls
 # item.callback(interaction) with ONE argument. A callback method
 # must take (self, interaction) only. An extra `button` or `select`
 # parameter raises TypeError at dispatch time and the button silently
-# fails. That was the LetterView / DuaView bug, fixed at the same
-# time as this view was added.
+# fails. That was the LetterView / DuaView bug, fixed when this
+# view was first added.
 #
 # Who can use the pager: any human in the server. This is a
 # two-person server, so that is both of you — the pager is not
 # locked to the person who opened help.
 
 
-class HelpView(discord.ui.View):
-    """Paged help: Prev / Next buttons plus a category jump menu."""
+def _help_show_setup(flavour: str, interaction: discord.Interaction) -> bool:
+    """Whether this help shows Setup. Only the server owner sees
+    it in ,help; /help and !help show it to everyone, as before.
+    In DMs there is no owner, so it is hidden."""
+    if flavour != "comma":
+        return True
+    guild = interaction.guild
+    if guild is None:
+        return False
+    return guild.owner_id == interaction.user.id
 
-    def __init__(self):
+
+class HelpView(discord.ui.View):
+    """Paged help: a category select on the index, Prev / Next +
+    the select inside a category."""
+
+    def __init__(self, flavour: str = "comma", with_nav: bool = False, show_setup: bool = True):
         super().__init__(timeout=None)
-        prev = discord.ui.Button(
-            label="‹ Prev",
-            style=discord.ButtonStyle.secondary,
-            custom_id=logic.HELP_PREV_CUSTOM_ID,
-        )
-        prev.callback = self.go_prev
-        self.add_item(prev)
-        nxt = discord.ui.Button(
-            label="Next ›",
-            style=discord.ButtonStyle.secondary,
-            custom_id=logic.HELP_NEXT_CUSTOM_ID,
-        )
-        nxt.callback = self.go_next
-        self.add_item(nxt)
+        self.flavour = flavour if flavour in logic.HELP_FLAVOURS else "comma"
+        self.show_setup = show_setup
+        if with_nav:
+            prev = discord.ui.Button(
+                label="‹ Prev",
+                style=discord.ButtonStyle.secondary,
+                custom_id=logic.help_button_id("prev", self.flavour),
+            )
+            prev.callback = self.go_prev
+            self.add_item(prev)
+            nxt = discord.ui.Button(
+                label="Next ›",
+                style=discord.ButtonStyle.secondary,
+                custom_id=logic.help_button_id("next", self.flavour),
+            )
+            nxt.callback = self.go_next
+            self.add_item(nxt)
+        options = [discord.SelectOption(label="All categories", value="index")]
+        for category in logic.help_visible_categories(show_setup):
+            options.append(
+                discord.SelectOption(label=category["menu"], value=category["key"])
+            )
         jump = discord.ui.Select(
-            placeholder="Jump to a category…",
-            custom_id=logic.HELP_JUMP_CUSTOM_ID,
-            options=[
-                discord.SelectOption(label=page["menu"], value=str(i))
-                for i, page in enumerate(logic.HELP_PAGES)
-            ],
+            placeholder="Pick a category…",
+            custom_id=logic.help_button_id("jump", self.flavour),
+            options=options,
         )
         jump.callback = self.jump_to
         self.add_item(jump)
 
     @staticmethod
-    def _current_page(interaction: discord.Interaction) -> int:
-        """The page this message is on, read back from its embed
+    def _current(interaction: discord.Interaction) -> tuple[str, int]:
+        """Where this help message is, read back from its embed
         footer. Falls back to the index when the message has no
         footer, or the footer is not a help footer."""
         if interaction.message is not None and interaction.message.embeds:
             footer = interaction.message.embeds[0].footer
-            page = logic.help_page_from_footer(footer.text if footer else None)
-            if page is not None:
-                return page
-        return 0
+            parsed = logic.help_parse_footer(footer.text if footer else None)
+            if parsed is not None:
+                return parsed
+        return ("index", 0)
 
-    async def _show(self, interaction: discord.Interaction, page_index: int) -> None:
+    def _show_setup(self, interaction: discord.Interaction) -> bool:
+        return _help_show_setup(self.flavour, interaction)
+
+    async def _show(self, interaction: discord.Interaction, category_key: str, page: int) -> None:
+        show_setup = self._show_setup(interaction)
         await interaction.response.edit_message(
-            embed=help_embed(page_index), view=HelpView()
+            embed=help_embed(self.flavour, category_key, page, show_setup),
+            view=HelpView(self.flavour, with_nav=category_key != "index", show_setup=show_setup),
         )
 
     async def go_prev(self, interaction: discord.Interaction):
-        await self._show(interaction, logic.help_prev_index(self._current_page(interaction)))
+        key, page = self._current(interaction)
+        if key == "index":
+            return
+        await self._show(interaction, key, logic.help_prev_page(key, page))
 
     async def go_next(self, interaction: discord.Interaction):
-        await self._show(interaction, logic.help_next_index(self._current_page(interaction)))
+        key, page = self._current(interaction)
+        if key == "index":
+            return
+        await self._show(interaction, key, logic.help_next_page(key, page))
 
     async def jump_to(self, interaction: discord.Interaction):
         values = (interaction.data or {}).get("values") or []
-        try:
-            page_index = int(values[0])
-        except (IndexError, ValueError):
-            page_index = 0
-        await self._show(interaction, logic.help_wrap_index(page_index))
+        key = values[0] if values else "index"
+        if key == "index":
+            await self._show(interaction, "index", 0)
+            return
+        if key == "setup" and not self._show_setup(interaction):
+            await interaction.response.send_message(
+                embed=message_embed("Setup is only shown to the server owner."),
+                ephemeral=True,
+            )
+            return
+        await self._show(interaction, key, 0)
 
 
-def help_embed(page_index: int) -> discord.Embed:
+def help_embed(flavour: str = "comma", category: str = "index", page: int = 0, show_setup: bool = True) -> discord.Embed:
     """One page of help as a colourless embed. The footer carries
-    the page number so the pager can find it again after a restart."""
-    page_index = logic.help_wrap_index(page_index)
-    embed = keepsake_embed(
-        logic.help_page_title(page_index),
-        logic.help_page_description(page_index),
-    )
-    embed.set_footer(text=logic.help_footer_text(page_index))
+    where it is ("All categories" / "Memories — page 1 of 2") so
+    the pager can find it again after a restart. The flavour
+    decides which form the commands show in: "," for ,help, "!"
+    for !help, "/" for /help."""
+    prefix = logic.HELP_FLAVOURS.get(flavour, ",")
+    if category == "index":
+        title, description = logic.help_render_index(prefix, show_setup)
+        footer = logic.help_footer_index()
+    else:
+        rendered = logic.help_render_category(prefix, category, page, show_setup)
+        if rendered is None:
+            title, description = logic.help_render_index(prefix, show_setup)
+            footer = logic.help_footer_index()
+        else:
+            title, description = rendered
+            cat = logic.help_category(category)
+            footer = logic.help_footer_category(cat, page)
+    embed = keepsake_embed(title, description)
+    embed.set_footer(text=footer)
     return embed
+
+
 
 
 # ---------------------------------------------------------------- reading timer
@@ -875,6 +948,29 @@ async def adhan_next_text(guild: discord.Guild) -> str:
     return "\n".join(lines)
 
 
+# What /adhan set promises: the ping goes to the channel and to
+# your DMs. Kept as one line so both the slash and the prefix
+# versions say exactly the same thing.
+ADHAN_SET_PING_LINE = "I will ping you here and in DMs at prayer time."
+
+
+async def dm_user(user_id: int, embed: discord.Embed) -> bool:
+    """Send a DM reminder to one person. Returns True when it was
+    sent, False (quietly) when they cannot be DM'd — closed DMs
+    must never crash a reminder loop or lose the channel ping."""
+    user = bot.get_user(user_id)
+    if user is None:
+        try:
+            user = await bot.fetch_user(user_id)
+        except discord.DiscordException:
+            return False
+    try:
+        await user.send(embed=embed)
+        return True
+    except discord.DiscordException:
+        return False
+
+
 async def adhan_check_once() -> None:
     """One pass of the minute-by-minute check: Adhan pings for each
     person in their own city, plus agreed pray-together times.
@@ -908,16 +1004,19 @@ async def _adhan_check_once_inner() -> None:
             continue
         for prayer in due:
             time_str = entry["timings"].get(prayer, "")
+            reminder = keepsake_embed(
+                f"{prayer} — {user.get('city', '')}",
+                f"<@{user['user_id']}> — {prayer} is now, "
+                f"{user.get('city', '')} ({time_str}).",
+            )
             try:
-                await channel.send(
-                    embed=keepsake_embed(
-                        f"{prayer} — {user.get('city', '')}",
-                        f"<@{user['user_id']}> — {prayer} is now, "
-                        f"{user.get('city', '')} ({time_str}).",
-                    )
-                )
+                await channel.send(embed=reminder)
             except discord.DiscordException:
                 pass
+            # The same reminder in DMs, so they get it either way.
+            # A closed DM just means False — never an error, never
+            # a lost channel ping.
+            await dm_user(user["user_id"], reminder)
     pray_store = load_pray()
     due_pray = logic.pray_due(pray_store, now)
     if not due_pray:
@@ -929,15 +1028,16 @@ async def _adhan_check_once_inner() -> None:
         if guild is None or not isinstance(channel, discord.TextChannel):
             continue
         mentions = " ".join(f"<@{mid}>" for mid in human_member_ids(guild))
+        reminder = keepsake_embed(
+            "Time to pray together",
+            f"{mentions}\n\nIt is {entry.get('time')} — time to pray together.",
+        )
         try:
-            await channel.send(
-                embed=keepsake_embed(
-                    "Time to pray together",
-                    f"{mentions}\n\nIt is {entry.get('time')} — time to pray together.",
-                )
-            )
+            await channel.send(embed=reminder)
         except discord.DiscordException:
             pass
+        for member_id in human_member_ids(guild):
+            await dm_user(member_id, reminder)
 
 
 @tasks.loop(minutes=1)
@@ -957,11 +1057,17 @@ class KeepsakeBot(commands.Bot):
         for dua in load_duas():
             if dua.get("sealed"):
                 self.add_view(DuaView(str(dua.get("id"))))
-        # Paged help: re-register the persistent pager so Prev / Next
-        # and the category menu keep working after a restart. The
-        # view is stateless (it reads the page back from the embed
-        # footer), so one registration covers every help message.
-        self.add_view(HelpView())
+        # Paged help: re-register the persistent pager so the
+        # category menu and Prev / Next keep working after a
+        # restart. One nav view per flavour (slash / bang / comma)
+        # — the index view shares the jump menu's custom_id with
+        # the nav view and the jump callback is identical, so the
+        # nav registration covers index messages too. The view is
+        # stateless (it reads the category and page back from the
+        # embed footer), so one registration covers every help
+        # message.
+        for flavour in logic.HELP_FLAVOURS:
+            self.add_view(HelpView(flavour, with_nav=True))
         # Reading hour: an unfinished timer is never left stuck. If it
         # already ended while the bot was down, it is noted as expired
         # and cleared; if it is still running, the timer resumes.
@@ -1291,8 +1397,9 @@ def has_photo(message: discord.Message | None) -> bool:
     )
 
 
-# Help text lives in logic.HELP_PAGES now — one page per
-# category, shown by HelpView (Prev / Next + a jump menu).
+# Help text lives in logic.HELP_CATEGORIES now — one category
+# per group, shown by HelpView (category menu on the index,
+# Prev / Next inside a category).
 
 
 # ---------------------------------------------------------------- slash: setup / help
@@ -1345,7 +1452,11 @@ async def setup_slash(interaction: discord.Interaction):
 
 @bot.tree.command(name="help", description="What Keepsake does, in plain language")
 async def help_slash(interaction: discord.Interaction):
-    await interaction.response.send_message(embed=help_embed(0), view=HelpView(), ephemeral=True)
+    await interaction.response.send_message(
+        embed=help_embed("slash", "index", 0, True),
+        view=HelpView("slash", with_nav=False, show_setup=True),
+        ephemeral=True,
+    )
 
 
 # ---------------------------------------------------------------- slash: vault
@@ -2570,7 +2681,7 @@ adhan_group = app_commands.Group(name="adhan", description="Prayer-time pings in
 
 @adhan_group.command(name="set", description="Set your city so prayer times are right for you")
 @app_commands.describe(
-    city="Your city, e.g. Coachella",
+    city="Your city",
     country="Your country, e.g. United States",
     method="Calculation method number. Leave blank for ISNA (2). See /adhan methods.",
 )
@@ -2593,7 +2704,7 @@ async def adhan_set_slash(
     )
     if user is None:
         await interaction.response.send_message(
-            embed=message_embed("Give me a city and a country, e.g. /adhan set Coachella United States."),
+            embed=message_embed("Give me a city and a country, e.g. /adhan set <city> <country>."),
             ephemeral=True,
         )
         return
@@ -2615,7 +2726,7 @@ async def adhan_set_slash(
         embed=keepsake_embed(
             "Adhan set",
             f"Saved: {city.strip()}, {country.strip()} — {method_name}.\n\n"
-            "I will ping you here at prayer time.\n\n"
+            f"{ADHAN_SET_PING_LINE}\n\n"
             + logic.format_adhan_day(user, entry["timings"]),
         ),
         ephemeral=True,
@@ -3122,7 +3233,19 @@ async def setup_prefix(ctx: commands.Context):
 
 @bot.command(name="help")
 async def help_prefix(ctx: commands.Context):
-    await ctx.send(embed=help_embed(0), view=HelpView())
+    # The help shows only the form it was opened with, and in
+    # ,help Setup is only shown to the server owner.
+    flavour = "comma" if ctx.prefix == "," else "bang"
+    if flavour == "comma":
+        show_setup = (
+            ctx.guild is not None and ctx.guild.owner_id == ctx.author.id
+        )
+    else:
+        show_setup = True
+    await ctx.send(
+        embed=help_embed(flavour, "index", 0, show_setup),
+        view=HelpView(flavour, with_nav=False, show_setup=show_setup),
+    )
 
 
 @bot.command(name="vault")
@@ -4034,7 +4157,7 @@ async def adhan_prefix(ctx: commands.Context, *args: str):
             return
         rest = " ".join(args[1:]).strip()
         if not rest:
-            await ctx.send(embed=message_embed("Use !adhan set <city>, <country> — e.g. !adhan set Coachella, United States."))
+            await ctx.send(embed=message_embed("Use !adhan set <city>, <country>."))
             return
         parts = [p.strip() for p in rest.split(",")]
         method = logic.ADHAN_DEFAULT_METHOD
@@ -4042,7 +4165,7 @@ async def adhan_prefix(ctx: commands.Context, *args: str):
             method = int(parts[-1])
             parts = parts[:-1]
         if len(parts) < 2 or method not in logic.ADHAN_METHODS:
-            await ctx.send(embed=message_embed("Use !adhan set <city>, <country> — e.g. !adhan set Coachella, United States. For a method, add the number at the end."))
+            await ctx.send(embed=message_embed("Use !adhan set <city>, <country>. For a method, add the number at the end."))
             return
         city, country = parts[0], ", ".join(parts[1:])
         settings = load_adhan()
@@ -4051,7 +4174,7 @@ async def adhan_prefix(ctx: commands.Context, *args: str):
             city, country, method, ctx.guild.id, ctx.channel.id, now_iso(),
         )
         if user is None:
-            await ctx.send(embed=message_embed("Give me a city and a country, e.g. !adhan set Coachella, United States."))
+            await ctx.send(embed=message_embed("Give me a city and a country, e.g. !adhan set <city>, <country>."))
             return
         save_adhan(settings)
         entry = await ensure_adhan_cache(settings, user)
@@ -4066,7 +4189,7 @@ async def adhan_prefix(ctx: commands.Context, *args: str):
         await ctx.send(embed=keepsake_embed(
             "Adhan set",
             f"Saved: {city}, {country} — {method_name}.\n\n"
-            "I will ping you here at prayer time.\n\n"
+            f"{ADHAN_SET_PING_LINE}\n\n"
             + logic.format_adhan_day(user, entry["timings"]),
         ))
         return
@@ -4679,6 +4802,261 @@ async def quran_daily_data(state: dict) -> tuple[str | None, str]:
     return f"Verse of the day — {key}", body + "\n\nSame verse for both of you today."
 
 
+# ---------------------------------------------------------------- voice recitation
+#
+# The bot can join a voice channel and recite Quran, ayah by ayah,
+# with the reciter set by /quran reciter. Audio comes from the
+# Quran.com API (one request for the whole surah, audio for every
+# ayah in it) — never embedded, never invented.
+#
+# What it needs on the host: ffmpeg (for the audio) and libopus
+# (for encoding it to Discord). On Railway both come from the
+# image: nixpacks.toml adds ffmpeg, and libopus is found the same
+# way discord.py finds it locally. If either is missing the bot
+# says so plainly instead of crashing — voice_ffmpeg_ready and
+# voice_ensure_opus are the checks, and every voice command
+# answers with a plain error when they fail.
+#
+# One recitation at a time, no queue: starting a new one stops
+# the old one. When the last ayah finishes, the bot says so in
+# the channel and stays connected until /quran leave. Each
+# recitation gets a generation id, so an after-callback from an
+# old recitation can never start playing over a new one.
+
+voice_sessions: dict[int, dict] = {}
+
+
+def make_ffmpeg_source(url: str) -> discord.FFmpegPCMAudio:
+    """One ayah's audio as a source discord.py can play. A tiny
+    function so tests can swap it for a fake without spawning
+    ffmpeg."""
+    return discord.FFmpegPCMAudio(
+        url,
+        before_options="-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
+        options="-vn",
+    )
+
+
+def voice_ffmpeg_ready() -> bool:
+    """True when an ffmpeg binary is on this host."""
+    return shutil.which("ffmpeg") is not None
+
+
+def voice_ensure_opus() -> str | None:
+    """Make sure the opus library is loaded — voice cannot work
+    without it. Returns an error string, or None when it is
+    ready. discord.py only loads opus lazily, and on Linux the
+    plain name "opus" does not resolve, so find the real library
+    file first."""
+    if discord.opus.is_loaded():
+        return None
+    lib = ctypes.util.find_library("opus")
+    try:
+        discord.opus.load_opus(lib if lib else "opus")
+    except Exception:
+        return (
+            "Voice is not ready on this host — the opus library "
+            "could not be loaded. It needs ffmpeg and libopus installed."
+        )
+    if not discord.opus.is_loaded():
+        return (
+            "Voice is not ready on this host — the opus library "
+            "could not be loaded. It needs ffmpeg and libopus installed."
+        )
+    return None
+
+
+async def fetch_quran_recitation(surah_text, from_ayah, to_ayah, reciter_id) -> tuple[list, str | None]:
+    """[(verse key, audio url)] for a recitation range, in order.
+    One API request for the whole surah, audio for every ayah.
+    Returns ([], error) when the range is bad or Quran.com does
+    not answer."""
+    refs, error = logic.quran_recite_range(surah_text, from_ayah, to_ayah)
+    if error is not None:
+        return [], error
+    chapter = logic.quran_chapter_by_name(surah_text)
+    payload = await fetch_quran(
+        f"/verses/by_chapter/{chapter['id']}",
+        {
+            "audio": reciter_id,
+            "fields": "text_uthmani",
+            "per_page": chapter["verses_count"],
+        },
+        cache_hours=24 * 30,
+    )
+    verses, _pagination = logic.parse_quran_verses(payload, 20) if payload else ([], None)
+    if not verses:
+        return [], QURAN_NOT_ANSWERING
+    by_key = {verse["key"]: verse for verse in verses}
+    ordered = [by_key[ref] for ref in refs if ref in by_key]
+    queue, _skipped = logic.quran_recite_plan(ordered)
+    if not queue:
+        return [], QURAN_NOT_ANSWERING
+    return queue, None
+
+
+async def voice_join(member, guild) -> tuple[object | None, str | None]:
+    """Join the voice channel a member is in. Returns
+    (voice_client, None), or (None, plain error). Checks the
+    member is in a channel, ffmpeg + opus are ready, and the bot
+    has Connect + Speak there. Moves if already connected
+    somewhere else."""
+    voice_state = getattr(member, "voice", None)
+    channel = voice_state.channel if voice_state else None
+    if channel is None:
+        return None, "Join a voice channel first, then run this."
+    if not voice_ffmpeg_ready():
+        return None, "Voice is not ready on this host — ffmpeg is missing."
+    opus_error = voice_ensure_opus()
+    if opus_error is not None:
+        return None, opus_error
+    me = guild.me
+    perms = channel.permissions_for(me) if me is not None else None
+    if perms is not None and not logic.voice_permissions_ok(perms.connect, perms.speak):
+        return None, "I need Connect and Speak in that voice channel. Re-invite me with those permissions."
+    existing = guild.voice_client
+    if existing is not None and existing.is_connected():
+        if existing.channel == channel:
+            return existing, None
+        await existing.move_to(channel)
+        return existing, None
+    try:
+        return await channel.connect(), None
+    except discord.DiscordException:
+        return None, "I could not join that voice channel. Check I have Connect and Speak there."
+
+
+def _voice_after(guild_id: int, generation: str) -> None:
+    """Called by discord.py (from the voice thread) when one ayah
+    finishes — schedule the next one on the bot loop. Ignored
+    when the recitation was stopped or replaced since this ayah
+    started playing (the generation no longer matches)."""
+    session = voice_sessions.get(guild_id)
+    if session is None or session.get("stopped") or session.get("gen") != generation:
+        return
+    loop = session.get("loop")
+    if loop is None or loop.is_closed():
+        return
+    asyncio.run_coroutine_threadsafe(_voice_play_next(guild_id), loop)
+
+
+async def _voice_play_next(guild_id: int) -> None:
+    """Play the next ayah in this guild's recitation queue. When
+    the queue runs out, say so in the text channel and stop."""
+    session = voice_sessions.get(guild_id)
+    if session is None or session.get("stopped"):
+        return
+    vc = session.get("voice_client")
+    if vc is None or not vc.is_connected():
+        voice_sessions.pop(guild_id, None)
+        return
+    if vc.is_playing():
+        return
+    queue = session.get("queue") or []
+    if not queue:
+        session["current"] = None
+        channel = session.get("text_channel")
+        if channel is not None:
+            try:
+                await channel.send(
+                    embed=keepsake_embed(
+                        "Finished reciting",
+                        f"That was {session.get('label', 'the recitation')}.",
+                    )
+                )
+            except discord.DiscordException:
+                pass
+        return
+    key, url = queue.pop(0)
+    session["current"] = key
+    try:
+        source = make_ffmpeg_source(url)
+    except Exception:
+        # A broken source must not stall the recitation — skip
+        # that ayah and try the next one.
+        await _voice_play_next(guild_id)
+        return
+    generation = session.get("gen", "")
+    vc.play(source, after=lambda _error: _voice_after(guild_id, generation))
+
+
+def voice_stop(guild_id: int) -> bool:
+    """Stop the recitation, stay in the voice channel. Returns
+    False when nothing was reciting."""
+    session = voice_sessions.get(guild_id)
+    if session is None:
+        return False
+    session["stopped"] = True
+    session["queue"] = []
+    session["current"] = None
+    vc = session.get("voice_client")
+    if vc is not None and vc.is_playing():
+        vc.stop()
+    return True
+
+
+async def voice_leave(guild_id: int) -> bool:
+    """Leave the voice channel. Returns False when the bot was
+    not in one."""
+    session = voice_sessions.pop(guild_id, None)
+    vc = session.get("voice_client") if session else None
+    if vc is None:
+        return False
+    try:
+        await vc.disconnect()
+    except discord.DiscordException:
+        pass
+    return True
+
+
+async def voice_recite(guild, member, text_channel, surah_text, from_ayah, to_ayah, state) -> tuple[str | None, str]:
+    """Join (if needed) and start reciting a range. Returns
+    (title, body), or (None, plain error) when it cannot start.
+    Starting a new recitation stops any old one."""
+    queue, error = await fetch_quran_recitation(
+        surah_text, from_ayah, to_ayah, state.get("reciter_id", 1)
+    )
+    if error is not None:
+        return None, error
+    vc, join_error = await voice_join(member, guild)
+    if join_error is not None:
+        return None, join_error
+    chapter = logic.quran_chapter_by_name(surah_text)
+    label = f"{chapter['name_simple']} {queue[0][0]}–{queue[-1][0]}"
+    old = voice_sessions.get(guild.id)
+    if old is not None:
+        old["stopped"] = True
+        old_vc = old.get("voice_client")
+        if old_vc is not None and old_vc.is_playing():
+            # Stop the old ayah first — even when it is the same
+            # voice client — or _voice_play_next sees something
+            # still playing and the new recitation never starts.
+            # Its after-callback is ignored: the old session is
+            # marked stopped and the new one has a new generation.
+            old_vc.stop()
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    voice_sessions[guild.id] = {
+        "voice_client": vc,
+        "queue": list(queue),
+        "current": None,
+        "text_channel": text_channel,
+        "label": label,
+        "loop": loop,
+        "gen": uuid.uuid4().hex,
+        "stopped": False,
+    }
+    reciter = logic.QURAN_RECITERS.get(state.get("reciter_id", 1), "Reciter")
+    await _voice_play_next(guild.id)
+    return (
+        f"Reciting — {label}",
+        f"{len(queue)} ayahs, recited by {reciter}.\n\n"
+        "Stop it with /quran stop, leave with /quran leave.",
+    )
+
+
 quran_group = app_commands.Group(name="quran", description="The Quran, from Quran.com")
 
 
@@ -4987,6 +5365,93 @@ async def quran_plan_slash(interaction: discord.Interaction, start: bool = False
     )
 
 
+@quran_group.command(name="join", description="Join the voice channel you are in")
+async def quran_join_slash(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            embed=message_embed("Run this inside your server."), ephemeral=True
+        )
+        return
+    vc, error = await voice_join(interaction.user, interaction.guild)
+    if error is not None:
+        await interaction.response.send_message(embed=message_embed(error), ephemeral=True)
+        return
+    await interaction.response.send_message(
+        embed=keepsake_embed(
+            "Joined voice",
+            f"I joined {vc.channel.mention}. Recite with /quran recite 36.",
+        ),
+        ephemeral=True,
+    )
+
+
+@quran_group.command(name="recite", description="Recite a surah in your voice channel, ayah by ayah")
+@app_commands.describe(
+    surah="Surah number or name, e.g. 36 or Ya-Sin",
+    from_ayah="First ayah, blank for 1",
+    to_ayah="Last ayah, blank for the end of the surah",
+)
+async def quran_recite_slash(
+    interaction: discord.Interaction,
+    surah: str,
+    from_ayah: int | None = None,
+    to_ayah: int | None = None,
+):
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            embed=message_embed("Run this inside your server."), ephemeral=True
+        )
+        return
+    await interaction.response.defer(ephemeral=True)
+    title, body = await voice_recite(
+        interaction.guild,
+        interaction.user,
+        interaction.channel,
+        surah,
+        from_ayah,
+        to_ayah,
+        load_quran(),
+    )
+    if title is None:
+        await interaction.followup.send(embed=message_embed(body), ephemeral=True)
+        return
+    await interaction.followup.send(embed=keepsake_embed(title, body), ephemeral=True)
+
+
+@quran_group.command(name="stop", description="Stop the recitation, stay in the voice channel")
+async def quran_stop_slash(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            embed=message_embed("Run this inside your server."), ephemeral=True
+        )
+        return
+    if voice_stop(interaction.guild.id):
+        await interaction.response.send_message(
+            embed=message_embed("Recitation stopped."), ephemeral=True
+        )
+    else:
+        await interaction.response.send_message(
+            embed=message_embed("Nothing is reciting right now."), ephemeral=True
+        )
+
+
+@quran_group.command(name="leave", description="Leave the voice channel")
+async def quran_leave_slash(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            embed=message_embed("Run this inside your server."), ephemeral=True
+        )
+        return
+    if await voice_leave(interaction.guild.id):
+        await interaction.response.send_message(
+            embed=message_embed("Left the voice channel."), ephemeral=True
+        )
+    else:
+        await interaction.response.send_message(
+            embed=message_embed("I am not in a voice channel."), ephemeral=True
+        )
+
+
 bot.tree.add_command(quran_group)
 
 
@@ -5000,7 +5465,8 @@ async def quran_prefix(ctx: commands.Context, *args: str):
             "!quran random, !quran juz 1, !quran page 1, !quran audio 2:152, "
             "!quran tafsir 2:152, !quran words 2:152, !quran info 36, "
             "!quran daily, !quran bookmark 2:152, !quran bookmarks, "
-            "!quran plan, or !quran translations."
+            "!quran plan, !quran translations, !quran join, "
+            "!quran recite 36, !quran stop, or !quran leave."
         ))
         return
     sub = args[0].lower()
@@ -5064,6 +5530,43 @@ async def quran_prefix(ctx: commands.Context, *args: str):
     elif sub == "reciters":
         lines = [f"{rid} — {name}" for rid, name in logic.QURAN_RECITERS.items()]
         await ctx.send(embed=keepsake_embed("Reciters", "\n".join(lines)))
+    elif sub == "join":
+        if ctx.guild is None:
+            await ctx.send(embed=message_embed("Run this inside your server."))
+            return
+        vc, error = await voice_join(ctx.author, ctx.guild)
+        if error is not None:
+            await ctx.send(embed=message_embed(error))
+            return
+        await ctx.send(embed=keepsake_embed(
+            "Joined voice",
+            f"I joined {vc.channel.mention}. Recite with {ctx.prefix}quran recite 36.",
+        ))
+    elif sub == "recite" and rest:
+        if ctx.guild is None:
+            await ctx.send(embed=message_embed("Run this inside your server."))
+            return
+        from_ayah = int(rest[1]) if len(rest) > 1 and rest[1].isdigit() else None
+        to_ayah = int(rest[2]) if len(rest) > 2 and rest[2].isdigit() else None
+        await _send(await voice_recite(
+            ctx.guild, ctx.author, ctx.channel, rest[0], from_ayah, to_ayah, state
+        ))
+    elif sub == "stop":
+        if ctx.guild is None:
+            await ctx.send(embed=message_embed("Run this inside your server."))
+            return
+        if voice_stop(ctx.guild.id):
+            await ctx.send(embed=message_embed("Recitation stopped."))
+        else:
+            await ctx.send(embed=message_embed("Nothing is reciting right now."))
+    elif sub == "leave":
+        if ctx.guild is None:
+            await ctx.send(embed=message_embed("Run this inside your server."))
+            return
+        if await voice_leave(ctx.guild.id):
+            await ctx.send(embed=message_embed("Left the voice channel."))
+        else:
+            await ctx.send(embed=message_embed("I am not in a voice channel."))
     elif sub == "bookmark" and rest:
         status, _entry = logic.add_quran_bookmark(
             state, rest[0], " ".join(rest[1:]), ctx.author.id, ctx.author.display_name, now_iso()
@@ -5129,7 +5632,8 @@ async def quran_prefix(ctx: commands.Context, *args: str):
             "!quran random, !quran juz 1, !quran page 1, !quran audio 2:152, "
             "!quran tafsir 2:152, !quran words 2:152, !quran info 36, "
             "!quran daily, !quran bookmark 2:152, !quran bookmarks, "
-            "!quran plan, or !quran translations."
+            "!quran plan, !quran translations, !quran join, "
+            "!quran recite 36, !quran stop, or !quran leave."
         ))
 
 

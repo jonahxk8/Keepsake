@@ -1,0 +1,17 @@
+# Nixpacks build config for Railway.
+#
+# Voice recitation needs two things on the host that Nixpacks
+# does not provide by default: an ffmpeg binary (discord.py
+# plays audio through it) and the opus library (discord.py
+# encodes voice with it). This file adds both.
+#
+# The "..." in nixPkgs is required — without it, the provider's
+# default packages are replaced instead of extended. nixLibs
+# adds libraries to the runtime library path, which is what
+# ctypes / discord.opus needs to find libopus.
+#
+# PyNaCl (voice encryption) is in requirements.txt.
+
+[phases.setup]
+nixPkgs = ["...", "ffmpeg"]
+nixLibs = ["libopus"]
