@@ -8,7 +8,11 @@ backed up — without any setup beyond one command.
 Name the application **Keepsake** in the Developer Portal.
 Everywhere in the code, logs and replies it is Keepsake.
 
-## What it does — twenty-two things
+## What it does — twenty-five things
+
+Both `!` and `,` work as prefixes for every command below, like
+Wild — `,vault list` is the same as `!vault list`, and `,help` is
+the same as `!help`.
 
 **1. Memory Vault**
 Every photo posted in #memories is saved automatically — who posted
@@ -293,6 +297,45 @@ translation and transliteration; juz, hizb, ruku, manzil and
 Mushaf page numbers for every ayah; and search across the whole
 Quran.
 
+**23. Photo Pot**
+One command draws a random photo challenge from the 500-ideas
+list, category 4 "Photos & memories" (items 151–200, 50 ideas —
+photo your shoes, your breakfast, a bird, a mosque, your prayer
+mat, and so on). Both of you have to do it before the next draw.
+
+- `/photo-pot` — draw one photo challenge at random
+- `/pot status` — see both pots: what is open, who did it, how many you finished
+- Prefix: `!photo-pot`, `!pot status`
+
+**24. Game Pot**
+One command draws a random game for two from the 500-ideas list,
+category 6 "Fun & games for two" (items 251–300, 50 ideas — two
+truths and a lie, 20 questions, Islamic trivia, hangman, Wordle
+together, and so on). Both of you have to do it before the next draw.
+
+- `/game-pot` — draw one game at random
+- Prefix: `!game-pot`
+
+How a pot works: the draw picks at random with no repeats until
+all 50 are done, then it reshuffles and starts again. Only one
+challenge per pot can be open at a time — drawing again says
+"finish this one first". To do a challenge, react ✅ to the
+challenge message, or reply to it (for photos, replying with the
+photo counts). It only counts as done when **both** of you did it:
+one person done alone never completes it. When both are done the
+bot says so and the pot is free for the next draw. `/backup`
+counts how many pot challenges you finished together.
+
+**25. Paged help**
+`/help` (or `!help`, `,help`) shows one category per page, with
+Prev / Next buttons and a menu to jump straight to a category.
+The pages, in order, are: all categories, Memories, Couple, Deen,
+Quran, Letters & notes, Setup & help. Every command is on exactly
+one page. Next past the last page wraps back to the start, and
+Prev before the start wraps to the last page. The buttons keep
+working after a restart — the pager reads the page back from the
+message itself.
+
 ## Auto-setup — one command
 
 ```
@@ -312,7 +355,8 @@ or `!setup`. It creates a category **Our Memories** with:
 It reuses any of those that already exist, so running it twice is
 safe. No channel IDs, no config file, no manual setup.
 
-`/help` (or `!help`) lists everything in plain language.
+`/help` (or `!help`, `,help`) lists everything, one category per
+page, with buttons to move and a menu to jump to a category.
 Errors are short, plain, and only visible to you.
 
 ## What it does NOT do
@@ -352,7 +396,7 @@ Intents to switch on in the Developer Portal, under Bot →
 Privileged Gateway Intents:
 
 - **Server Members Intent** — on
-- **Message Content Intent** — on (needed for `!` commands and photo detection)
+- **Message Content Intent** — on (needed for `!` and `,` commands and photo detection)
 
 ## Data — where photos are saved
 
@@ -372,6 +416,7 @@ data/pets.json       — {"pets": [...]}
 data/sunsets.json    — {"days": {"2026-12-02": {...}}}
 data/quran.json      — {"translation_id": 20, "reciter_id": 1, "tafsir_id": 169, "bookmarks": [], "plan_start": null}
 data/quran_cache.json — {"<api url>": {"fetched_at": "...", "data": {...}}} — cached Quran.com answers
+data/pot.json        — {"photo": {"active": {...} | null, "remaining": [0..49], "history": [...]}, "game": {...}} — pot draws, one per pot
 ```
 
 Cook entries clear after each pick; the pick (plus any cooked-it
@@ -463,8 +508,9 @@ Portal and update the Railway variable.
 10. Future home: post a photo in #future-home, then `/home list`. Check `/vault list` does not show it.
 11. Pets: react 🐾 to a photo in #memories, then `/pets list`.
 12. Sunset: `/sunset add` with your sunset photo's message link, then `/sunset today` — it says waiting for the other person.
-13. Help: `/help` shows the whole list.
+13. Help: `/help` shows the pages — try Next, Prev, and the jump menu, then `,help` too.
 14. Quran: `/quran verse 2:152` shows the ayah in Arabic, transliteration and translation. Try `/quran random` and `/quran daily` too — and `/quran bookmark 2:152` then `/quran bookmarks`.
+15. Pots: `/photo-pot` draws a photo challenge and `/game-pot` draws a game. React ✅ to the challenge (or reply to it) — it only counts as done when both of you did it. Check with `/pot status`.
 
 ## Railway — worker, not a website
 
@@ -479,13 +525,15 @@ Portal and update the Railway variable.
 
 ```
 keepsake/
-  bot.py            — Discord bot (slash + ! commands, auto-setup, letters, picks, love notes, cook, reading timer, home, pets, sunsets, verses, duas, outfits, pray, adhan, dua list, Names, nikah prep, surah challenges, Quran)
-  logic.py          — pure logic: months, search, journal, letters, picks, love notes, cook, reading timer, pets, sunsets, verses, duas, outfits, pray, adhan, dua list, Names, nikah prep, surah challenges, Quran (tested offline)
+  bot.py            — Discord bot (slash + ! and , commands, auto-setup, letters, picks, love notes, cook, reading timer, home, pets, sunsets, verses, duas, outfits, pray, adhan, dua list, Names, nikah prep, surah challenges, Quran, photo pot, game pot, paged help)
+  logic.py          — pure logic: months, search, journal, letters, picks, love notes, cook, reading timer, pets, sunsets, verses, duas, outfits, pray, adhan, dua list, Names, nikah prep, surah challenges, Quran, pots (tested offline)
   tests/test_logic.py — offline unit tests, no token needed
   tests/test_reading_timer.py — offline test for the reading timer task (mocked 0.05s timer)
   tests/test_new_features.py — offline tests for verses, duas, outfits, pray and Adhan (mocked Aladhan response, no live API)
   tests/test_deen_features.py — offline tests for the dua list, Allah's Names, nikah prep (mocked dates) and surah challenges
   tests/test_quran.py — offline tests for the Quran.com integration (mocked API responses copied from real ones, no live API)
+  tests/test_pot.py — offline tests for the photo pot and game pot (draws, no-repeat, both-done rule, reshuffle)
+  tests/test_help.py — offline tests for the `,` prefix and the paged help (coverage of all 86 slash commands, wrap-around, jump menu, recognised button ids, the one-argument callback rule)
   requirements.txt  — discord.py==2.7.1
   Procfile          — worker: python bot.py
   railway.json      — Railway Nixpacks worker config
@@ -502,7 +550,7 @@ keepsake/
 | Command | What it does |
 |---|---|
 | `/setup` / `!setup` | Create #memories, #journal, #letters, #love-notes, #future-home, #pets, #dua-list |
-| `/help` / `!help` | Plain-language list of everything |
+| `/help` / `!help` / `,help` | Paged help, one category per page |
 | `/vault list [month]` / `!vault [month]` | One month's photos |
 | `/vault search <word>` / `!vault search <word>` | Search saved photos |
 | `/journal add <note> [link]` / reply `!journal <note>` | Add a note to a photo |
@@ -584,6 +632,9 @@ keepsake/
 | `/quran bookmarks` / `!quran bookmarks` | Your saved verses |
 | `/quran unbookmark 2:152` / `!quran unbookmark 2:152` | Remove a saved verse |
 | `/quran plan [start]` / `!quran plan [start]` | Quran in a Month: one juz a day for 30 days |
+| `/photo-pot` / `!photo-pot` | Draw a random photo challenge (both have to do it) |
+| `/game-pot` / `!game-pot` | Draw a random game for two (both have to do it) |
+| `/pot status` / `!pot status` | Both pots: what is open, who did it, how many finished |
 
 ## Tests
 

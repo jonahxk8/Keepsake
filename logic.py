@@ -1824,6 +1824,7 @@ def backup_stats(
     nikahprep_done: int = 0,
     surah_done: int = 0,
     quran_bookmarks: int = 0,
+    pot_done: int = 0,
 ) -> dict:
     sealed = sum(1 for letter in letters if letter.get("sealed"))
     return {
@@ -1853,6 +1854,7 @@ def backup_stats(
         "nikahprep_done": nikahprep_done,
         "surah_done": surah_done,
         "quran_bookmarks": quran_bookmarks,
+        "pots_done": pot_done,
     }
 
 
@@ -2654,3 +2656,583 @@ def quran_cache_put(cache: dict, url: str, data, now_iso: str) -> None:
     cache[url] = {"fetched_at": now_iso, "data": data}
     while len(cache) > QURAN_CACHE_MAX_ENTRIES:
         cache.pop(next(iter(cache)))
+
+# ---------------------------------------------------------------- pots (photo pot / game pot)
+#
+# Two pots drawn from the 500-ideas list (keepsake-500-ideas.md):
+#   Category 4 "Photos & memories" is items 151-200 (50 ideas).
+#   Category 6 "Fun & games for two" is items 251-300 (50 ideas).
+# The titles and descriptions below are copied exactly from that
+# file — nothing invented, nothing reworded. The bot draws one at
+# random, and both people have to do it before the next draw.
+# No repeats until the pot is empty, then it reshuffles and starts
+# again. Completion is tracked per person in data/pot.json.
+
+PHOTO_POT = [
+    {"title": 'Photo of your shoes', "text": 'photo your shoes today'},
+    {"title": 'Photo of your breakfast', "text": 'photo your breakfast plate'},
+    {"title": 'Photo of your lunch', "text": 'photo your lunch'},
+    {"title": 'Photo of your dinner', "text": 'photo your dinner'},
+    {"title": 'Photo of your desk', "text": 'photo your desk today'},
+    {"title": 'Photo of your bed', "text": 'photo your made bed'},
+    {"title": 'Photo of your door', "text": 'photo your front door'},
+    {"title": 'Photo of your garden', "text": 'photo your garden or a plant'},
+    {"title": 'Photo of your street', "text": 'photo your street today'},
+    {"title": 'Photo of your sky at noon', "text": 'photo the sky at noon'},
+    {"title": 'Photo of your window at night', "text": 'photo your window at night'},
+    {"title": 'Photo of a bird', "text": 'photo a bird you saw'},
+    {"title": 'Photo of a cat', "text": 'photo a cat you saw'},
+    {"title": 'Photo of a dog', "text": 'photo a dog you saw'},
+    {"title": 'Photo of a tree', "text": 'photo your favourite tree'},
+    {"title": 'Photo of a leaf', "text": 'photo a single leaf'},
+    {"title": 'Photo of your hands', "text": 'photo your hands today'},
+    {"title": 'Photo of your favourite mug', "text": 'photo your favourite mug'},
+    {"title": 'Photo of your favourite book cover', "text": 'photo a book cover you love'},
+    {"title": 'Photo of your favourite pen', "text": 'photo your favourite pen'},
+    {"title": 'Photo of your favourite pillow', "text": 'photo your favourite pillow'},
+    {"title": 'Photo of a shadow', "text": 'photo an interesting shadow'},
+    {"title": 'Photo of a reflection', "text": 'photo a reflection in a window'},
+    {"title": 'Photo of rain on glass', "text": 'photo rain on a window'},
+    {"title": 'Photo of sunshine on your wall', "text": 'photo sunlight on your wall'},
+    {"title": 'Photo of your favourite snack', "text": 'photo your favourite snack'},
+    {"title": 'Photo of a market stall', "text": 'photo a market you visited'},
+    {"title": 'Photo of a shop window', "text": 'photo a shop window you liked'},
+    {"title": 'Photo of a mosque', "text": 'photo a mosque you saw'},
+    {"title": 'Photo of a park bench', "text": 'photo a park bench'},
+    {"title": 'Photo of a bridge', "text": 'photo a bridge you crossed'},
+    {"title": 'Photo of a road', "text": 'photo a road ahead of you'},
+    {"title": 'Photo of a morning cloud', "text": 'photo a cloud in the morning'},
+    {"title": 'Photo of a new outfit', "text": 'photo a new outfit you wore'},
+    {"title": 'Photo of your watch', "text": 'photo your watch or clock'},
+    {"title": 'Photo of a gift', "text": 'photo a gift you received'},
+    {"title": 'Photo of a letter', "text": 'photo a letter you got'},
+    {"title": 'Photo of a drawing', "text": 'photo a drawing you made today'},
+    {"title": 'Photo of your cooking', "text": 'photo something you cooked'},
+    {"title": 'Photo of a fruit', "text": 'photo a fruit you ate'},
+    {"title": 'Photo of a vegetable', "text": 'photo a vegetable you cooked with'},
+    {"title": 'Photo of a spice', "text": 'photo a spice you used'},
+    {"title": 'Photo of a tea bag', "text": 'photo a tea you drank'},
+    {"title": 'Photo of a candle flame', "text": 'photo a candle flame'},
+    {"title": 'Photo of a book page', "text": 'photo a page you are reading'},
+    {"title": 'Photo of your prayer mat', "text": 'photo your prayer mat neatly laid out'},
+    {"title": 'Photo of your tasbih', "text": 'photo your tasbih beads'},
+    {"title": 'Photo of a family meal', "text": 'photo a meal with your family'},
+    {"title": 'Photo of your smile in a mirror', "text": 'photo your smile in a mirror'},
+    {"title": 'Photo of the day, both', "text": 'both share one photo from today'},
+]
+
+GAME_POT = [
+    {"title": 'Two truths and a lie', "text": 'play two truths and a lie'},
+    {"title": '20 questions', "text": 'play 20 questions about each other'},
+    {"title": 'Guess the song', "text": 'hum a song in voice, guess it'},
+    {"title": 'Guess the film', "text": 'describe a film in one line, guess it'},
+    {"title": 'Guess the food', "text": 'describe a food, guess it'},
+    {"title": 'Word chain', "text": 'play a word chain game'},
+    {"title": 'Rhyme game', "text": 'rhyme words back and forth'},
+    {"title": 'Alphabet game', "text": 'name things A to Z on a theme'},
+    {"title": 'Categories game', "text": 'name items in a category, take turns'},
+    {"title": 'Memory game', "text": "list items, test each other's memory"},
+    {"title": 'Trivia for two', "text": 'ask three trivia questions each'},
+    {"title": 'Islamic trivia', "text": 'ask three Islamic trivia questions'},
+    {"title": 'Geography quiz', "text": 'quiz each other on countries'},
+    {"title": 'Animal quiz', "text": 'quiz each other on animals'},
+    {"title": 'Food quiz', "text": 'quiz each other on foods'},
+    {"title": 'Would you rather', "text": 'ask would-you-rather questions'},
+    {"title": 'Never have I ever, halal version', "text": 'play a clean version'},
+    {"title": 'This or that', "text": 'ask this-or-that choices'},
+    {"title": 'Top three', "text": 'share your top three of a theme'},
+    {"title": 'Favourite things list', "text": 'list five favourite things'},
+    {"title": 'Draw and guess', "text": 'draw something, guess what it is'},
+    {"title": 'Emoji story', "text": 'tell a story using only emojis'},
+    {"title": 'Emoji quiz', "text": 'guess a film from emojis'},
+    {"title": 'Riddle of the day', "text": 'share a riddle and solve it'},
+    {"title": 'Puzzle riddle', "text": 'share a logic puzzle'},
+    {"title": 'Maths challenge', "text": 'give each other a quick maths sum'},
+    {"title": 'Spelling bee', "text": 'spell words for each other'},
+    {"title": 'Tongue twister', "text": 'try a tongue twister in voice'},
+    {"title": 'Story chain', "text": 'add one sentence each to a story'},
+    {"title": 'Finish the story', "text": 'one starts a story, the other finishes it'},
+    {"title": 'Make a silly poem', "text": 'write a silly poem together, one line each'},
+    {"title": 'Make a silly song', "text": 'make up a silly song in voice'},
+    {"title": 'Charades in words', "text": 'describe an action, guess it'},
+    {"title": 'Mime in voice', "text": 'describe a mime, guess it'},
+    {"title": 'Hide and seek photo', "text": 'hide an object, photo the hiding place'},
+    {"title": 'Scavenger hunt at home', "text": 'find three things at home, photo them'},
+    {"title": 'Colour hunt', "text": 'find something of a colour, photo it'},
+    {"title": 'Letter hunt', "text": 'find something starting with a letter'},
+    {"title": 'Shape hunt', "text": 'find something of a shape, photo it'},
+    {"title": 'Number hunt', "text": 'find the number 7 at home, photo it'},
+    {"title": 'Rock paper scissors', "text": 'play rock paper scissors by message'},
+    {"title": 'Coin flip choice', "text": 'flip a coin to choose between two things'},
+    {"title": 'Dice choice', "text": 'roll a dice to pick a film'},
+    {"title": 'Card draw', "text": 'draw a card to pick a topic'},
+    {"title": 'Bingo for two', "text": 'make a tiny bingo card for the week'},
+    {"title": 'Tic tac toe', "text": 'play tic tac toe in messages'},
+    {"title": 'Hangman', "text": 'play hangman with a word'},
+    {"title": 'Wordle together', "text": 'do the same word puzzle and compare'},
+    {"title": 'Chess puzzle', "text": 'solve one chess puzzle together'},
+    {"title": 'Checkers by chat', "text": 'play a simple board game by chat'},
+]
+
+POT_KINDS = {"photo": PHOTO_POT, "game": GAME_POT}
+POT_TITLES = {"photo": "Photo pot", "game": "Game pot"}
+
+
+def new_pot_state() -> dict:
+    """One pot: no active challenge, all 50 ideas still to draw, no history."""
+    return {"active": None, "remaining": list(range(50)), "history": []}
+
+
+def new_pot_store() -> dict:
+    """Both pots: {"photo": state, "game": state}."""
+    return {"photo": new_pot_state(), "game": new_pot_state()}
+
+
+def pot_state(store: dict, kind: str) -> dict:
+    """The state for one pot, creating it when missing. Bad kind -> ValueError."""
+    if kind not in POT_KINDS:
+        raise ValueError(f"unknown pot: {kind!r}")
+    state = (store or {}).setdefault(kind, new_pot_state())
+    state.setdefault("active", None)
+    state.setdefault("remaining", list(range(len(POT_KINDS[kind]))))
+    state.setdefault("history", [])
+    return state
+
+
+def pot_entry(kind: str, index: int) -> dict:
+    """One idea from a pot, as {"title", "text"}."""
+    idea = POT_KINDS[kind][index]
+    return {"title": idea["title"], "text": idea["text"]}
+
+
+def draw_pot(store: dict, kind: str, created_iso: str, rng=None) -> tuple:
+    """Draw one random idea from a pot.
+
+    Returns (status, entry). "ok" draws a new challenge; "active"
+    means one is already open — finish it first. When the pot is
+    empty it reshuffles (all 50 back in) and draws again, so a draw
+    never fails for an empty pot. Pass a seeded random.Random for tests.
+    """
+    state = pot_state(store, kind)
+    if state.get("active"):
+        return "active", state["active"]
+    remaining = state.get("remaining") or []
+    if not remaining:
+        remaining = list(range(len(POT_KINDS[kind])))
+    chooser = rng if rng is not None else random
+    index = chooser.choice(remaining)
+    remaining = [i for i in remaining if i != index]
+    state["remaining"] = remaining
+    entry = pot_entry(kind, index)
+    active = dict(entry)
+    active["kind"] = kind
+    active["index"] = index
+    active["drawn_at"] = created_iso or ""
+    active["channel_id"] = None
+    active["message_id"] = None
+    active["done_by"] = []
+    state["active"] = active
+    return "ok", active
+
+
+def attach_pot_message(store: dict, kind: str, channel_id: int, message_id: int) -> bool:
+    """Remember which message is the active challenge, so a ✅ reaction
+    or a reply to it can mark someone done. False when nothing is active."""
+    state = pot_state(store, kind)
+    if not state.get("active"):
+        return False
+    state["active"]["channel_id"] = int(channel_id)
+    state["active"]["message_id"] = int(message_id)
+    return True
+
+
+def find_pot_by_message(store: dict, channel_id: int, message_id: int) -> str | None:
+    """Which pot (if any) has its active challenge on this message."""
+    for kind in POT_KINDS:
+        active = pot_state(store, kind).get("active")
+        if (
+            active
+            and active.get("channel_id") == int(channel_id)
+            and active.get("message_id") == int(message_id)
+        ):
+            return kind
+    return None
+
+
+def mark_pot_done(store: dict, kind: str, user_id: int, user_name: str, completed_iso: str) -> tuple:
+    """Mark one person done on the active challenge.
+
+    Returns (status, entry). "ok" marks one person done but the
+    challenge is still open; "done" means BOTH people are done — the
+    challenge moves to history and the pot is free for the next draw;
+    "already" means this person already marked it done; "none" means
+    no challenge is open. Done needs two different people, never one
+    person twice.
+    """
+    state = pot_state(store, kind)
+    active = state.get("active")
+    if not active:
+        return "none", None
+    done_by = active.setdefault("done_by", [])
+    done_ids = [int(d.get("user_id")) for d in done_by]
+    if int(user_id) in done_ids:
+        return "already", active
+    done_by.append({"user_id": int(user_id), "user_name": user_name or "unknown"})
+    if len(done_by) < 2:
+        return "ok", active
+    finished = dict(active)
+    finished["completed_at"] = completed_iso or ""
+    finished["done_by_names"] = [d.get("user_name") for d in done_by]
+    state.setdefault("history", []).append(finished)
+    state["active"] = None
+    return "done", finished
+
+
+def pot_done_names(active: dict | None) -> list:
+    """Names of the people who marked the active challenge done."""
+    if not active:
+        return []
+    return [d.get("user_name", "unknown") for d in (active.get("done_by") or [])]
+
+
+def format_pot_entry(entry: dict | None) -> str:
+    """One idea as a single line: title — description."""
+    if not entry:
+        return ""
+    return f"{entry.get('title', '')} — {entry.get('text', '')}"
+
+
+def pot_status_text(store: dict, kind: str) -> tuple:
+    """(title, description) for one pot: its active challenge, who is
+    done, who is still to do it, and how many it finished together."""
+    state = pot_state(store, kind)
+    title = POT_TITLES[kind]
+    finished = len(state.get("history") or [])
+    active = state.get("active")
+    if not active:
+        return title, (
+            "No challenge yet. Draw one and do it together.\n\n"
+            f"Finished together: {finished}."
+        )
+    done = pot_done_names(active)
+    if len(done) >= 2:
+        who = "Both of you did it."
+    elif done:
+        who = f"Done: {', '.join(done)} — waiting for the other person."
+    else:
+        who = "Nobody did it yet — waiting for both of you."
+    return title, (
+        f"{format_pot_entry(active)}\n\n{who}\n\nFinished together: {finished}."
+    )
+
+
+def pot_completed_count(store: dict) -> int:
+    """How many pot challenges both of you finished, across both pots."""
+    total = 0
+    for kind in POT_KINDS:
+        total += len(pot_state(store, kind).get("history") or [])
+    return total
+
+
+# ---------------------------------------------------------------- help pages
+#
+# The paged help. HELP_PAGES is the single source of truth for what
+# /help (and !help / ,help) shows: page 0 is the index, then one page
+# per category. Every slash command the bot registers appears on
+# exactly one page — tests/test_help.py checks that against the live
+# command tree, so adding a command without adding it here fails a test.
+#
+# Grouping notes (Elijah's categories, adjusted so nothing appears
+# twice): the sealed dua lives on "Letters & notes" with the sealed
+# letters, not on "Deen"; love notes live on "Couple", not on
+# "Letters & notes". "Safe Keeper" is not a command of its own — it
+# is find + backup + export, so it is named in the Memories intro
+# and those three commands are the entries. "pot status" sits on
+# Memories with photo-pot (it covers both pots). Deen was too big
+# for one page, so Quran has its own page.
+
+COMMAND_PREFIXES = ("!", ",")
+
+
+def is_command_message(text: str | None) -> bool:
+    """True when a message starts with a command prefix (! or ,).
+
+    Used by the on_message guards (dua-list, reading lines, pot
+    replies) so a command typed with either prefix is never mistaken
+    for a dua, a reading line, or a pot reply.
+    """
+    stripped = (text or "").strip()
+    return any(stripped.startswith(prefix) for prefix in COMMAND_PREFIXES)
+
+
+HELP_PAGES = [
+    {
+        "key": "index",
+        "menu": "All categories",
+        "title": "Keepsake — help",
+        "intro": (
+            "Everything Keepsake does, in pages. Use the buttons below "
+            "to move, or the menu to jump to a category.\n\n"
+            "Slash, ! and , all work — /vault list, !vault list and "
+            ",vault list are the same command."
+        ),
+        "entries": [],
+    },
+    {
+        "key": "memories",
+        "menu": "Memories",
+        "title": "Keepsake — Memories",
+        "intro": (
+            "Photos in #memories are saved automatically. Safe Keeper "
+            "is find, backup and export — find a photo fast, count what "
+            "is saved, download a month as a list."
+        ),
+        "entries": [
+            ("vault list", "see one month of saved photos"),
+            ("vault search", "search captions, names and dates"),
+            ("journal add", "add a note to a photo"),
+            ("journal view", "see the notes on a photo"),
+            ("find", "find a saved photo by word, name or date"),
+            ("backup", "how many photos, notes and letters are saved"),
+            ("export", "download one month of photos as a list"),
+            ("home list", "see your future-home board"),
+            ("home search", "search the future-home board"),
+            ("pets add", "save a photo as a pet memory"),
+            ("pets list", "see your pet photos"),
+            ("sunset add", "save your sunset photo for today"),
+            ("sunset today", "see today's pair, one photo from each of you"),
+            ("sunset list", "see past sunset days"),
+            ("photo-pot", "draw a random photo challenge, both of you have to do it"),
+            ("pot status", "see both pots: what is open, who did it, how many you finished"),
+        ],
+    },
+    {
+        "key": "couple",
+        "menu": "Couple",
+        "title": "Keepsake — Couple",
+        "intro": (
+            "Things for the two of you to do together. For date night, "
+            "movie night and cook, you both enter ideas and the bot "
+            "picks one at random."
+        ),
+        "entries": [
+            ("datenight add", "enter a date-night idea"),
+            ("datenight list", "see both people's ideas"),
+            ("datenight pick", "once you both entered, the bot picks one at random"),
+            ("movienight add", "enter a movie"),
+            ("movienight list", "see both people's movies"),
+            ("movienight pick", "once you both entered, the bot picks one at random"),
+            ("movienight rate", "rate the movie that was picked, 1 to 5"),
+            ("lovenote add", "save a one-line love note"),
+            ("lovenote list", "see recent love notes"),
+            ("cook add", "enter a dish to cook together"),
+            ("cook list", "see both people's dishes"),
+            ("cook pick", "once you both entered, the bot picks one at random"),
+            ("cook done", "attach your cooked-it photo to the dish"),
+            ("reading start", "start a reading timer, 30 minutes by default"),
+            ("reading line", "share your favourite line when the timer rings"),
+            ("reading list", "see past reading hours"),
+            ("reading cancel", "stop a running timer"),
+            ("outfit add", "save your outfit photo for today"),
+            ("outfit today", "see today's pair, one photo from each of you"),
+            ("outfit list", "see past outfit days"),
+            ("game-pot", "draw a random game for two, both of you have to do it"),
+        ],
+    },
+    {
+        "key": "deen",
+        "menu": "Deen",
+        "title": "Keepsake — Deen",
+        "intro": "Deen, together.",
+        "entries": [
+            ("verse add", "share a verse and one line about it"),
+            ("verse list", "see past verse pairs"),
+            ("duas list", "see the shared dua list"),
+            ("duas search", "search the shared dua list"),
+            ("duas answered", "mark a dua as answered"),
+            ("names today", "the next Name of Allah, one at a time"),
+            ("names learn", "share your reflection on today's Name"),
+            ("names list", "the Names you learned together"),
+            ("nikahprep set", "set one deen goal for the next 14 days"),
+            ("nikahprep check", "see the goal and how many days are left"),
+            ("nikahprep done", "mark your part done, both of you to complete it"),
+            ("nikahprep cancel", "cancel the running goal"),
+            ("surah challenge", "start memorising a surah together"),
+            ("surah progress", "update how many verses you learned"),
+            ("surah done", "mark it memorised, both of you to complete it"),
+            ("surah list", "see past surah challenges"),
+            ("adhan set", "set your city, e.g. Coachella, United States"),
+            ("adhan today", "both people's prayer times for today, side by side"),
+            ("adhan next", "the next prayer for each of you"),
+            ("adhan methods", "the calculation methods, ISNA is the default"),
+            ("adhan off", "stop the prayer-time pings for you"),
+            ("pray set", "agree a time to pray together, e.g. 19:30 or 7:30pm"),
+            ("pray list", "see your agreed prayer times"),
+            ("pray cancel", "cancel one time, or all of them"),
+        ],
+    },
+    {
+        "key": "quran",
+        "menu": "Quran",
+        "title": "Keepsake — Quran",
+        "intro": (
+            "The whole Quran, from Quran.com. Five verses at a time, "
+            "never a wall of text."
+        ),
+        "entries": [
+            ("quran verse", "one ayah: Arabic, transliteration, translation"),
+            ("quran surah", "read a surah, five verses at a time"),
+            ("quran search", "search the Quran"),
+            ("quran random", "a random ayah"),
+            ("quran juz", "read a juz, five verses at a time"),
+            ("quran page", "read a Mushaf page, five verses at a time"),
+            ("quran audio", "a listen link for one ayah"),
+            ("quran tafsir", "a short tafsir excerpt for one ayah"),
+            ("quran words", "one ayah, word by word"),
+            ("quran info", "a surah's background: name, revelation, theme"),
+            ("quran daily", "today's verse, the same one for both of you"),
+            ("quran translation", "set the translation, Saheeh International is the default"),
+            ("quran translations", "the translations the bot can use"),
+            ("quran reciter", "set the reciter for audio"),
+            ("quran reciters", "the reciters the bot can use"),
+            ("quran bookmark", "save a verse to return to"),
+            ("quran bookmarks", "your saved verses"),
+            ("quran unbookmark", "remove a saved verse"),
+            ("quran plan", "Quran in a Month: one juz a day for 30 days"),
+        ],
+    },
+    {
+        "key": "letters",
+        "menu": "Letters & notes",
+        "title": "Keepsake — Letters & notes",
+        "intro": (
+            "Sealed things, only the two of you can open them. They "
+            "open in a message only you can see."
+        ),
+        "entries": [
+            ("letter write", "send a sealed letter"),
+            ("letters", "list sealed and opened letters"),
+            ("dua add", "write a sealed dua only the other person can open"),
+            ("dua list", "how many duas you sent and received, without showing the sealed words"),
+        ],
+    },
+    {
+        "key": "setup",
+        "menu": "Setup & help",
+        "title": "Keepsake — Setup & help",
+        "intro": "First, run setup. Then use help any time.",
+        "entries": [
+            ("setup", "create the memory channels"),
+            ("help", "this help, page by page"),
+        ],
+    },
+]
+
+
+def help_wrap_index(index: int) -> int:
+    """Wrap a page index into range: next past the last page goes
+    back to the index, prev before the index goes to the last page."""
+    return index % len(HELP_PAGES)
+
+
+def help_page(index: int) -> dict:
+    """One help page, by 0-based index (wraps around the ends)."""
+    return HELP_PAGES[help_wrap_index(index)]
+
+
+def help_next_index(index: int) -> int:
+    """Next page, wrapping from the last page back to the index."""
+    return help_wrap_index(index + 1)
+
+
+def help_prev_index(index: int) -> int:
+    """Previous page, wrapping from the index back to the last page."""
+    return help_wrap_index(index - 1)
+
+
+def help_index_for_key(key: str) -> int | None:
+    """Page index for a category key, or None when there is none."""
+    for i, page in enumerate(HELP_PAGES):
+        if page["key"] == key:
+            return i
+    return None
+
+
+def help_all_slash_commands() -> list:
+    """Every slash command, in page order — one entry per command."""
+    names = []
+    for page in HELP_PAGES:
+        names.extend(slash for slash, _ in page["entries"])
+    return names
+
+
+def help_page_title(index: int) -> str:
+    """Embed title for one help page."""
+    return help_page(index)["title"]
+
+
+def help_page_description(index: int) -> str:
+    """Embed description for one help page: its intro, then one line
+    per command with its slash and both prefix forms."""
+    page = help_page(index)
+    lines = [page["intro"]]
+    if page["key"] == "index":
+        lines.append("")
+        for i, category in enumerate(HELP_PAGES[1:], start=2):
+            lines.append(f"{category['menu']} — page {i}")
+        return "\n".join(lines)
+    lines.append("")
+    for slash, description in page["entries"]:
+        lines.append(f"/{slash} / !{slash} / ,{slash} — {description}")
+    return "\n".join(lines)
+
+
+def help_footer_text(index: int) -> str:
+    """Embed footer for one help page. The pager reads the current
+    page back from this footer, so it still knows where it is after
+    a restart (see bot.HelpView)."""
+    wrapped = help_wrap_index(index)
+    return f"Page {wrapped + 1} of {len(HELP_PAGES)}"
+
+
+def help_page_from_footer(footer_text: str | None) -> int | None:
+    """Recover a 0-based page index from a help footer, or None when
+    the footer is missing or is not a help footer."""
+    if not footer_text:
+        return None
+    match = re.search(r"Page\s+(\d+)\s+of\s+(\d+)", footer_text)
+    if match is None:
+        return None
+    number = int(match.group(1))
+    total = int(match.group(2))
+    if total != len(HELP_PAGES) or not 1 <= number <= total:
+        return None
+    return number - 1
+
+
+# ---------------------------------------------------------------- help buttons
+#
+# Every custom_id this bot uses, in one place. A button or menu whose
+# custom_id is not recognised here is a bug — in Wild, a global
+# interaction handler swallowed buttons it did not recognise and they
+# answered "That button isn't available anymore". This bot has no
+# global on_interaction handler at all (see bot.py), so component
+# interactions reach their view directly; this list is the check
+# that every custom_id belongs to a view that is registered.
+
+HELP_PREV_CUSTOM_ID = "keepsake_help_prev"
+HELP_NEXT_CUSTOM_ID = "keepsake_help_next"
+HELP_JUMP_CUSTOM_ID = "keepsake_help_jump"
+HELP_BUTTON_IDS = (HELP_PREV_CUSTOM_ID, HELP_NEXT_CUSTOM_ID, HELP_JUMP_CUSTOM_ID)
+RECOGNISED_BUTTON_PREFIXES = ("keepsake_open:", "keepsake_dua_open:")
+
+
+def is_recognised_button_custom_id(custom_id: str | None) -> bool:
+    """True when a component custom_id belongs to a view this bot
+    registers: the fixed help pager ids, or a sealed letter / dua
+    Open button (keepsake_open:<id> / keepsake_dua_open:<id>)."""
+    if not custom_id:
+        return False
+    if custom_id in HELP_BUTTON_IDS:
+        return True
+    return any(custom_id.startswith(prefix) for prefix in RECOGNISED_BUTTON_PREFIXES)

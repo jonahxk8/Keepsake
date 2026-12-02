@@ -1,6 +1,6 @@
 """Keepsake — a private memory keeper for a two-person server.
 
-Features (seventeen now, plus auto-setup):
+Features (twenty-four now, plus auto-setup):
   1. Memory Vault — photos in #memories are auto-indexed by month.
   2. Photo Journal — add a note to any photo.
   3. Safe Keeper — find / count / export saved photos.
@@ -28,8 +28,16 @@ Features (seventeen now, plus auto-setup):
       Mushaf page, audio, tafsir, word-by-word, verse of the day,
       bookmarks, a 30-day reading plan, and your translation,
       reciter and tafsir choices.
+  23. Photo Pot — one command draws a random photo challenge from
+      the 500-ideas list; both of you have to do it.
+  24. Game Pot — one command draws a random game for two from the
+      500-ideas list; both of you have to do it.
+  25. Paged help — /help (or !help, ,help) shows one category per
+      page, with Prev / Next buttons and a menu to jump to a
+      category. Both ! and , work as prefixes for every command,
+      like Wild.
 
-Setup is one command: /setup (or !setup). It creates the category
+Setup is one command: /setup (or !setup, ,setup). It creates the category
 "Our Memories" with #memories, #journal, #letters and #love-notes, reusing any
 that already exist. No channel IDs or config to fill in by hand.
 
@@ -86,6 +94,7 @@ NIKAH_PREP_FILE = DATA_DIR / "nikahprep.json"
 SURAH_FILE = DATA_DIR / "surah.json"
 QURAN_FILE = DATA_DIR / "quran.json"
 QURAN_CACHE_FILE = DATA_DIR / "quran_cache.json"
+POT_FILE = DATA_DIR / "pot.json"
 
 CATEGORY_NAME = "Our Memories"
 CHANNEL_NAMES = {
@@ -328,6 +337,17 @@ def save_quran_cache(cache: dict) -> None:
     save_json(QURAN_CACHE_FILE, cache)
 
 
+def load_pot() -> dict:
+    data = load_json(POT_FILE, logic.new_pot_store())
+    for kind in logic.POT_KINDS:
+        data.setdefault(kind, logic.new_pot_state())
+    return data
+
+
+def save_pot(store: dict) -> None:
+    save_json(POT_FILE, store)
+
+
 def save_pick_session(path: Path, session: dict) -> None:
     save_json(path, session)
 
@@ -442,7 +462,7 @@ class LetterView(discord.ui.View):
         button.callback = self.open_letter
         self.add_item(button)
 
-    async def open_letter(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def open_letter(self, interaction: discord.Interaction):
         letters = load_letters()
         letter = next((x for x in letters if x.get("id") == self.letter_id), None)
         if letter is None:
@@ -493,7 +513,7 @@ class DuaView(discord.ui.View):
         button.callback = self.open_dua
         self.add_item(button)
 
-    async def open_dua(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def open_dua(self, interaction: discord.Interaction):
         duas = load_duas()
         dua = next((x for x in duas if x.get("id") == self.dua_id), None)
         if dua is None:
@@ -520,6 +540,107 @@ def dua_sealed_embed(dua: dict) -> discord.Embed:
         f"Status: {status}\n\n"
         "Only the person it was written for can open it. Tap Open below.",
     )
+
+
+# ---------------------------------------------------------------- paged help
+#
+# HelpView is persistent (timeout=None, fixed custom_ids) and is
+# re-registered in setup_hook, so Prev / Next and the category menu
+# keep working after a restart. It is stateless: the current page is
+# read back from the message's own embed footer ("Page X of 7"), so
+# a view re-registered after a restart still knows where it is.
+#
+# There is NO global on_interaction handler in this bot. That is
+# deliberate: in Wild, a global handler swallowed buttons it did not
+# recognise and they answered "That button isn't available anymore".
+# Component interactions here reach their view directly, and every
+# custom_id this bot uses is listed in
+# logic.is_recognised_button_custom_id (tested in test_help.py).
+#
+# Callback convention — do not break it: discord.py calls
+# item.callback(interaction) with ONE argument. A callback method
+# must take (self, interaction) only. An extra `button` or `select`
+# parameter raises TypeError at dispatch time and the button silently
+# fails. That was the LetterView / DuaView bug, fixed at the same
+# time as this view was added.
+#
+# Who can use the pager: any human in the server. This is a
+# two-person server, so that is both of you — the pager is not
+# locked to the person who opened help.
+
+
+class HelpView(discord.ui.View):
+    """Paged help: Prev / Next buttons plus a category jump menu."""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        prev = discord.ui.Button(
+            label="‹ Prev",
+            style=discord.ButtonStyle.secondary,
+            custom_id=logic.HELP_PREV_CUSTOM_ID,
+        )
+        prev.callback = self.go_prev
+        self.add_item(prev)
+        nxt = discord.ui.Button(
+            label="Next ›",
+            style=discord.ButtonStyle.secondary,
+            custom_id=logic.HELP_NEXT_CUSTOM_ID,
+        )
+        nxt.callback = self.go_next
+        self.add_item(nxt)
+        jump = discord.ui.Select(
+            placeholder="Jump to a category…",
+            custom_id=logic.HELP_JUMP_CUSTOM_ID,
+            options=[
+                discord.SelectOption(label=page["menu"], value=str(i))
+                for i, page in enumerate(logic.HELP_PAGES)
+            ],
+        )
+        jump.callback = self.jump_to
+        self.add_item(jump)
+
+    @staticmethod
+    def _current_page(interaction: discord.Interaction) -> int:
+        """The page this message is on, read back from its embed
+        footer. Falls back to the index when the message has no
+        footer, or the footer is not a help footer."""
+        if interaction.message is not None and interaction.message.embeds:
+            footer = interaction.message.embeds[0].footer
+            page = logic.help_page_from_footer(footer.text if footer else None)
+            if page is not None:
+                return page
+        return 0
+
+    async def _show(self, interaction: discord.Interaction, page_index: int) -> None:
+        await interaction.response.edit_message(
+            embed=help_embed(page_index), view=HelpView()
+        )
+
+    async def go_prev(self, interaction: discord.Interaction):
+        await self._show(interaction, logic.help_prev_index(self._current_page(interaction)))
+
+    async def go_next(self, interaction: discord.Interaction):
+        await self._show(interaction, logic.help_next_index(self._current_page(interaction)))
+
+    async def jump_to(self, interaction: discord.Interaction):
+        values = (interaction.data or {}).get("values") or []
+        try:
+            page_index = int(values[0])
+        except (IndexError, ValueError):
+            page_index = 0
+        await self._show(interaction, logic.help_wrap_index(page_index))
+
+
+def help_embed(page_index: int) -> discord.Embed:
+    """One page of help as a colourless embed. The footer carries
+    the page number so the pager can find it again after a restart."""
+    page_index = logic.help_wrap_index(page_index)
+    embed = keepsake_embed(
+        logic.help_page_title(page_index),
+        logic.help_page_description(page_index),
+    )
+    embed.set_footer(text=logic.help_footer_text(page_index))
+    return embed
 
 
 # ---------------------------------------------------------------- reading timer
@@ -836,6 +957,11 @@ class KeepsakeBot(commands.Bot):
         for dua in load_duas():
             if dua.get("sealed"):
                 self.add_view(DuaView(str(dua.get("id"))))
+        # Paged help: re-register the persistent pager so Prev / Next
+        # and the category menu keep working after a restart. The
+        # view is stateless (it reads the page back from the embed
+        # footer), so one registration covers every help message.
+        self.add_view(HelpView())
         # Reading hour: an unfinished timer is never left stuck. If it
         # already ended while the bot was down, it is noted as expired
         # and cleared; if it is still running, the timer resumes.
@@ -861,7 +987,7 @@ class KeepsakeBot(commands.Bot):
         print(f"Synced {len(synced)} slash commands")
 
 
-bot = KeepsakeBot(command_prefix="!", intents=intents, help_command=None)
+bot = KeepsakeBot(command_prefix=list(logic.COMMAND_PREFIXES), intents=intents, help_command=None)
 
 
 @bot.event
@@ -971,7 +1097,7 @@ async def on_message(message: discord.Message):
         dua_channel is not None
         and message.channel.id == dua_channel.id
         and message.content.strip()
-        and not message.content.strip().startswith("!")
+        and not logic.is_command_message(message.content)
     ):
         duas = load_dua_list()
         entry = logic.make_dua_list_entry(
@@ -995,7 +1121,7 @@ async def on_message(message: discord.Message):
         and active.get("collecting")
         and message.channel.id == active.get("channel_id")
         and message.content.strip()
-        and not message.content.strip().startswith("!")
+        and not logic.is_command_message(message.content)
     ):
         status, completed = logic.add_reading_line(
             reading, message.author.id, message.author.display_name,
@@ -1010,14 +1136,46 @@ async def on_message(message: discord.Message):
                     )
                 except discord.DiscordException:
                     pass
+    # Pots: replying to an open pot challenge marks you done. A reply
+    # with a photo counts too — it is still a reply to the challenge.
+    # Commands are not replies, and neither is a reply to another message.
+    if (
+        message.reference is not None
+        and message.reference.message_id is not None
+        and message.content.strip()
+        and not logic.is_command_message(message.content)
+    ):
+        pot_store = load_pot()
+        pot_kind = logic.find_pot_by_message(
+            pot_store, message.channel.id, message.reference.message_id
+        )
+        if pot_kind is not None:
+            pot_status, pot_entry = logic.mark_pot_done(
+                pot_store, pot_kind, message.author.id,
+                message.author.display_name, now_iso(),
+            )
+            if pot_status in ("ok", "done"):
+                save_pot(pot_store)
+            if pot_status == "ok":
+                await refresh_pot_challenge(pot_store, pot_kind)
+            elif pot_status == "done" and pot_entry is not None:
+                await pot_finish(message.channel, pot_entry)
     await bot.process_commands(message)
 
 
 @bot.event
 async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
-    """Cozy with Pets: react 🐾 to a photo in #memories (or #pets)
+    """Pots: react ✅ to a pot challenge to mark yourself done.
+    Cozy with Pets: react 🐾 to a photo in #memories (or #pets)
     and it is saved as a pet memory."""
-    if payload.guild_id is None or str(payload.emoji) != "🐾":
+    if payload.guild_id is None:
+        return
+    if bot.user is not None and payload.user_id == bot.user.id:
+        return
+    if str(payload.emoji) == "✅":
+        await pot_reaction_done(payload)
+        return
+    if str(payload.emoji) != "🐾":
         return
     guild = bot.get_guild(payload.guild_id)
     if guild is None:
@@ -1133,104 +1291,8 @@ def has_photo(message: discord.Message | None) -> bool:
     )
 
 
-HELP_TEXT = """**Keepsake — what it does**
-
-Post a photo in #memories and it is saved automatically.
-
-/setup — create #memories, #journal, #letters, #love-notes, #future-home and #pets
-/vault list [month] — see one month, e.g. 2026-12
-/vault search <word> — search captions, names and dates
-/journal add <note> [message link] — add a note to a photo
-/journal view [message link] — see the notes on a photo
-/find <word or date> — find a saved photo fast
-/backup — how many photos, notes, letters and love notes are saved
-/export [month] — download that month as a list
-/letter write <text> [photo link] — send a sealed letter
-/letters — list sealed and opened letters
-/datenight add <idea> — enter a date-night idea
-/datenight list — see both people's ideas
-/datenight pick — once you both entered, the bot picks one at random
-/movienight add <title> — enter a movie
-/movienight list — see both people's movies
-/movienight pick — once you both entered, the bot picks one at random
-/movienight rate <1-5> [note] — rate the movie that was picked
-/lovenote add <text> — save a one-line love note
-/lovenote list — see recent love notes
-Post a voice message in #love-notes and it is saved as a love note too.
-/cook add <dish> — enter a dish to cook together
-/cook list — see both people's dishes
-/cook pick — once you both entered, the bot picks one at random
-/cook done [message link] — attach your cooked-it photo to the dish
-/reading start [minutes] [book] — start a reading timer (30 min by default)
-/reading line <text> — share your favourite line when the timer rings
-/reading list — see past reading hours
-/reading cancel — stop a running timer
-/home list — see your future-home board
-/home search <word> — search the future-home board
-Post a photo in #future-home and it is saved there automatically.
-/pets add [message link] [pet name] — save a photo as a pet memory
-/pets list — see your pet photos
-Post a photo in #pets, or react 🐾 to a photo in #memories, to save it too.
-/sunset add [message link] [place] — save your sunset photo for today
-/sunset today — see today's pair, one photo from each of you
-/sunset list — see past sunset days
-/verse add <reference> <line> — share a verse and one line about it, e.g. 2:152
-/verse list — see past verse pairs
-/dua add <text> — write a sealed dua only the other person can open
-/dua list — how many duas you sent and received, without showing the sealed words
-/outfit add [message link] — save your outfit photo for today
-/outfit today — see today's pair, one photo from each of you
-/outfit list — see past outfit days
-/pray set <time> — agree a time to pray together, e.g. 19:30 or 7:30pm
-/pray list — see your agreed prayer times
-/pray cancel [time] — cancel one time, or all of them
-/adhan set <city> <country> [method] — set your city, e.g. Coachella, United States
-/adhan today — both people's prayer times for today, side by side
-/adhan next — the next prayer for each of you
-/adhan methods — the calculation methods, ISNA is the default
-/adhan off — stop the prayer-time pings for you
-/duas list — see the shared dua list
-/duas search <word> — search the shared dua list
-/duas answered <message link> — mark a dua as answered
-Post a dua in #dua-list and it is saved there automatically.
-/names today — the next Name of Allah, one at a time
-/names learn <name> <what it means to you> — share your reflection on today's Name
-/names list — the Names you learned together
-/nikahprep set <goal> — set one deen goal for the next 14 days
-/nikahprep check — see the goal and how many days are left
-/nikahprep done — mark your part done, both of you to complete it
-/nikahprep cancel — cancel the running goal
-/surah challenge <surah> — start memorising a surah together
-/surah progress <verses> — update how many verses you learned
-/surah done — mark it memorised, both of you to complete it
-/surah list — see past surah challenges
-/quran verse 2:152 — one ayah: Arabic, transliteration, translation
-/quran surah 36 — read a surah, five verses at a time
-/quran search <word> — search the Quran, e.g. mercy
-/quran random — a random ayah
-/quran juz 1 — read a juz, five verses at a time
-/quran page 1 — read a Mushaf page, five verses at a time
-/quran audio 2:152 — a listen link for one ayah
-/quran tafsir 2:152 — a short tafsir excerpt for one ayah
-/quran words 2:152 — one ayah, word by word
-/quran info 36 — a surah's background: name, revelation, theme
-/quran daily — today's verse, the same one for both of you
-/quran translation <name> — set the translation, Saheeh International is the default
-/quran translations — the translations the bot can use
-/quran reciter <name> — set the reciter for audio
-/quran reciters — the reciters the bot can use
-/quran bookmark 2:152 — save a verse to return to
-/quran bookmarks — your saved verses
-/quran unbookmark 2:152 — remove a saved verse
-/quran plan — Quran in a Month: one juz a day for 30 days
-
-Prefix versions work too: !setup, !vault, !journal, !find,
-!backup, !export, !letter, !letters, !datenight, !movienight,
-!lovenote, !cook, !reading, !home, !pets, !sunset, !verse, !dua,
-!outfit, !pray, !adhan, !duas, !names, !nikahprep, !surah, !quran, !help.
-
-Only the two of you can open a sealed letter. Letters open
-in a message only you can see."""
+# Help text lives in logic.HELP_PAGES now — one page per
+# category, shown by HelpView (Prev / Next + a jump menu).
 
 
 # ---------------------------------------------------------------- slash: setup / help
@@ -1283,7 +1345,7 @@ async def setup_slash(interaction: discord.Interaction):
 
 @bot.tree.command(name="help", description="What Keepsake does, in plain language")
 async def help_slash(interaction: discord.Interaction):
-    await interaction.response.send_message(embed=keepsake_embed("Keepsake", HELP_TEXT), ephemeral=True)
+    await interaction.response.send_message(embed=help_embed(0), view=HelpView(), ephemeral=True)
 
 
 # ---------------------------------------------------------------- slash: vault
@@ -1444,6 +1506,7 @@ async def backup_slash(interaction: discord.Interaction):
         nikahprep_done=len([h for h in load_nikahprep().get("history", []) if h.get("completed")]),
         surah_done=len(load_surah().get("history", [])),
         quran_bookmarks=len(load_quran().get("bookmarks", [])),
+        pot_done=logic.pot_completed_count(load_pot()),
     )
     await interaction.response.send_message(
         embed=keepsake_embed(
@@ -1469,7 +1532,8 @@ async def backup_slash(interaction: discord.Interaction):
             f"Names learned: {stats['names_learned']} of 99\n"
             f"Deen goals completed: {stats['nikahprep_done']}\n"
             f"Surahs memorised: {stats['surah_done']}\n"
-            f"Quran bookmarks: {stats['quran_bookmarks']}\n\n"
+            f"Quran bookmarks: {stats['quran_bookmarks']}\n"
+            f"Pots finished together: {stats['pots_done']}\n\n"
             "Photos live in Discord and in the bot's saved list. "
             "Run /export to download a month as a file.",
         ),
@@ -3058,7 +3122,7 @@ async def setup_prefix(ctx: commands.Context):
 
 @bot.command(name="help")
 async def help_prefix(ctx: commands.Context):
-    await ctx.send(embed=keepsake_embed("Keepsake", HELP_TEXT))
+    await ctx.send(embed=help_embed(0), view=HelpView())
 
 
 @bot.command(name="vault")
@@ -3172,6 +3236,7 @@ async def backup_prefix(ctx: commands.Context):
         nikahprep_done=len([h for h in load_nikahprep().get("history", []) if h.get("completed")]),
         surah_done=len(load_surah().get("history", [])),
         quran_bookmarks=len(load_quran().get("bookmarks", [])),
+        pot_done=logic.pot_completed_count(load_pot()),
     )
     await ctx.send(
         embed=keepsake_embed(
@@ -3197,7 +3262,8 @@ async def backup_prefix(ctx: commands.Context):
             f"Names learned: {stats['names_learned']} of 99\n"
             f"Deen goals completed: {stats['nikahprep_done']}\n"
             f"Surahs memorised: {stats['surah_done']}\n"
-            f"Quran bookmarks: {stats['quran_bookmarks']}",
+            f"Quran bookmarks: {stats['quran_bookmarks']}\n"
+            f"Pots finished together: {stats['pots_done']}",
         )
     )
 
@@ -5065,6 +5131,212 @@ async def quran_prefix(ctx: commands.Context, *args: str):
             "!quran daily, !quran bookmark 2:152, !quran bookmarks, "
             "!quran plan, or !quran translations."
         ))
+
+
+# ---------------------------------------------------------------- slash + prefix: photo pot / game pot
+#
+# One command per pot, a random idea out of that pot, and both of
+# you have to do it before the next draw. The ideas come from the
+# 500-ideas list: category 4 "Photos & memories" (items 151-200)
+# is the photo pot, category 6 "Fun & games for two" (items 251-300)
+# is the game pot. No repeats until the pot is empty, then it
+# reshuffles. Done means: react ✅ to the challenge message, or
+# reply to it (a photo reply counts too). One person done alone
+# never completes it — it only counts when both of you did it.
+
+
+def pot_challenge_embed(kind: str, active: dict) -> discord.Embed:
+    """The open challenge: what to do, and who did it so far."""
+    done = logic.pot_done_names(active)
+    if done:
+        who = f"Done: {', '.join(done)} — waiting for the other person."
+    else:
+        who = "Nobody did it yet — waiting for both of you."
+    return keepsake_embed(
+        logic.POT_TITLES[kind],
+        f"{logic.format_pot_entry(active)}\n\n{who}\n\n"
+        "React ✅ to this message or reply to it when you did it. "
+        "It only counts when both of you did it.",
+    )
+
+
+def pot_completed_embed(kind: str, finished: dict) -> discord.Embed:
+    """The challenge message, rewritten once both of you did it."""
+    return keepsake_embed(
+        f"{logic.POT_TITLES[kind]} — done",
+        f"{logic.format_pot_entry(finished)}\n\n"
+        f"Both of you did it: {', '.join(finished.get('done_by_names', []))}.",
+    )
+
+
+async def refresh_pot_challenge(store: dict, kind: str) -> None:
+    """Rewrite the open challenge message so it shows who did it."""
+    active = logic.pot_state(store, kind).get("active")
+    if not active or not active.get("message_id"):
+        return
+    try:
+        channel = bot.get_channel(active.get("channel_id"))
+        if channel is None:
+            return
+        message = await channel.fetch_message(active.get("message_id"))
+        await message.edit(embed=pot_challenge_embed(kind, active))
+    except discord.DiscordException:
+        pass
+
+
+async def pot_finish(channel: discord.TextChannel, finished: dict) -> None:
+    """A pot challenge is done by both: mark its message done and say so."""
+    kind = finished.get("kind", "photo")
+    try:
+        origin = bot.get_channel(finished.get("channel_id")) or channel
+        message = await origin.fetch_message(finished.get("message_id"))
+        await message.edit(embed=pot_completed_embed(kind, finished))
+    except (discord.DiscordException, TypeError, ValueError):
+        pass
+    try:
+        await channel.send(embed=keepsake_embed(
+            f"{logic.POT_TITLES[kind]} — both done",
+            f"{logic.format_pot_entry(finished)}\n\n"
+            f"{', '.join(finished.get('done_by_names', []))} did it. "
+            "Draw the next one whenever you like.",
+        ))
+    except discord.DiscordException:
+        pass
+
+
+async def pot_reaction_done(payload: discord.RawReactionActionEvent) -> None:
+    """A ✅ reaction on a pot challenge message marks that person done."""
+    store = load_pot()
+    kind = logic.find_pot_by_message(store, payload.channel_id, payload.message_id)
+    if kind is None:
+        return
+    guild = bot.get_guild(payload.guild_id)
+    member = guild.get_member(payload.user_id) if guild is not None else None
+    name = member.display_name if member is not None else f"user {payload.user_id}"
+    status, entry = logic.mark_pot_done(store, kind, payload.user_id, name, now_iso())
+    if status not in ("ok", "done"):
+        return
+    save_pot(store)
+    channel = bot.get_channel(payload.channel_id)
+    if not isinstance(channel, discord.TextChannel):
+        return
+    if status == "ok":
+        await refresh_pot_challenge(store, kind)
+    elif status == "done" and entry is not None:
+        await pot_finish(channel, entry)
+
+
+async def attach_pot_challenge(store: dict, kind: str, message: discord.Message) -> None:
+    """Remember which message is the challenge, and put a ✅ on it
+    so marking done is one tap on a phone. Best effort only."""
+    logic.attach_pot_message(store, kind, message.channel.id, message.id)
+    save_pot(store)
+    try:
+        await message.add_reaction("✅")
+    except discord.DiscordException:
+        pass
+
+
+def pot_status_embed(store: dict) -> discord.Embed:
+    """Both pots at a glance: what is open, who did it, how many finished."""
+    parts = []
+    for kind in ("photo", "game"):
+        title, description = logic.pot_status_text(store, kind)
+        parts.append(f"**{title}**\n{description}")
+    return keepsake_embed("Pots", "\n\n".join(parts))
+
+
+@bot.tree.command(name="photo-pot", description="Draw a random photo challenge — both of you have to do it")
+async def photo_pot_slash(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            embed=message_embed("Run this inside your server."), ephemeral=True
+        )
+        return
+    store = load_pot()
+    status, entry = logic.draw_pot(store, "photo", now_iso())
+    if status == "active":
+        await interaction.response.send_message(
+            embed=message_embed(f"Finish this one first: {logic.format_pot_entry(entry)}"),
+            ephemeral=True,
+        )
+        return
+    save_pot(store)
+    await interaction.response.send_message(embed=pot_challenge_embed("photo", entry))
+    message = await interaction.original_response()
+    await attach_pot_challenge(store, "photo", message)
+
+
+@bot.tree.command(name="game-pot", description="Draw a random game for two — both of you have to do it")
+async def game_pot_slash(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            embed=message_embed("Run this inside your server."), ephemeral=True
+        )
+        return
+    store = load_pot()
+    status, entry = logic.draw_pot(store, "game", now_iso())
+    if status == "active":
+        await interaction.response.send_message(
+            embed=message_embed(f"Finish this one first: {logic.format_pot_entry(entry)}"),
+            ephemeral=True,
+        )
+        return
+    save_pot(store)
+    await interaction.response.send_message(embed=pot_challenge_embed("game", entry))
+    message = await interaction.original_response()
+    await attach_pot_challenge(store, "game", message)
+
+
+pot_group = app_commands.Group(name="pot", description="See your pot challenges")
+
+
+@pot_group.command(name="status", description="See both pots: what is open, who did it, how many you finished")
+async def pot_status_slash(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        embed=pot_status_embed(load_pot()), ephemeral=True
+    )
+
+
+bot.tree.add_command(pot_group)
+
+
+@bot.command(name="photo-pot")
+async def photo_pot_prefix(ctx: commands.Context):
+    if ctx.guild is None:
+        await ctx.send(embed=message_embed("Run this inside your server."))
+        return
+    store = load_pot()
+    status, entry = logic.draw_pot(store, "photo", now_iso())
+    if status == "active":
+        await ctx.send(embed=message_embed(f"Finish this one first: {logic.format_pot_entry(entry)}"))
+        return
+    save_pot(store)
+    message = await ctx.send(embed=pot_challenge_embed("photo", entry))
+    await attach_pot_challenge(store, "photo", message)
+
+
+@bot.command(name="game-pot")
+async def game_pot_prefix(ctx: commands.Context):
+    if ctx.guild is None:
+        await ctx.send(embed=message_embed("Run this inside your server."))
+        return
+    store = load_pot()
+    status, entry = logic.draw_pot(store, "game", now_iso())
+    if status == "active":
+        await ctx.send(embed=message_embed(f"Finish this one first: {logic.format_pot_entry(entry)}"))
+        return
+    save_pot(store)
+    message = await ctx.send(embed=pot_challenge_embed("game", entry))
+    await attach_pot_challenge(store, "game", message)
+
+
+@bot.command(name="pot")
+async def pot_prefix(ctx: commands.Context, *args: str):
+    if args and args[0].lower() != "status":
+        await ctx.send(embed=message_embed("Use `!pot status`, `!photo-pot`, or `!game-pot`."))
+        return
+    await ctx.send(embed=pot_status_embed(load_pot()))
 
 
 # ---------------------------------------------------------------- main
