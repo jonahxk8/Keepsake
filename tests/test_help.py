@@ -91,8 +91,8 @@ class TestPrefixes(unittest.TestCase):
         self.assertFalse(logic.is_command_message(None))
 
     def test_prefix_command_names_unchanged(self):
-        # The same 30 prefix commands as before, now reachable
-        # under `,` only.
+        # The original 30 prefix commands plus the v10 additions,
+        # all reachable under `,` only.
         self.assertEqual(
             {c.name for c in bot.bot.commands},
             {
@@ -101,7 +101,8 @@ class TestPrefixes(unittest.TestCase):
                 "lovenote", "cook", "reading", "home", "pets", "sunset",
                 "verse", "dua", "outfit", "pray", "adhan", "duas",
                 "names", "nikahprep", "surah", "quran", "photo-pot",
-                "game-pot", "pot",
+                "game-pot", "pot", "search", "timeline",
+                "stats", "tag", "relate", "anniversary", "health", "forget",
             },
         )
 
@@ -138,7 +139,7 @@ class TestHelpCategories(unittest.TestCase):
         covered = logic.help_all_slash_commands()
         self.assertEqual(len(covered), len(set(covered)), "a command is listed twice")
         self.assertEqual(set(covered), slash_command_names())
-        self.assertEqual(len(covered), 90)
+        self.assertEqual(len(covered), 100)
 
     def test_ten_per_page_and_big_categories_split(self):
         # No page holds more than 10 commands; big categories
@@ -149,7 +150,7 @@ class TestHelpCategories(unittest.TestCase):
             for page in range(total):
                 entries = logic.help_category_page_entries(cat, page)
                 self.assertLessEqual(len(entries), 10)
-        self.assertEqual(logic.help_category_page_total(logic.help_category("memories")), 2)
+        self.assertEqual(logic.help_category_page_total(logic.help_category("memories")), 3)
         self.assertEqual(logic.help_category_page_total(logic.help_category("couple")), 3)
         self.assertEqual(logic.help_category_page_total(logic.help_category("deen")), 3)
         self.assertEqual(logic.help_category_page_total(logic.help_category("quran")), 3)
@@ -170,7 +171,7 @@ class TestHelpCategories(unittest.TestCase):
             self.assertIn(cat["menu"], description)
         self.assertIn("Pick a category.", description)
         # And the index shows the page count, so the split is visible.
-        self.assertIn("Memories — 2 pages", description)
+        self.assertIn("Memories — 3 pages", description)
         self.assertIn("Quran — 3 pages", description)
 
     def test_setup_hidden_for_non_owner_in_comma_help(self):
@@ -234,8 +235,8 @@ class TestHelpCategories(unittest.TestCase):
         # Next past the last page of a category wraps to its first
         # page; Prev before the first wraps to its last. It never
         # leaves the category.
-        self.assertEqual(logic.help_next_page("memories", 1), 0)
-        self.assertEqual(logic.help_prev_page("memories", 0), 1)
+        self.assertEqual(logic.help_next_page("memories", 2), 0)
+        self.assertEqual(logic.help_prev_page("memories", 0), 2)
         self.assertEqual(logic.help_next_page("quran", 2), 0)
         self.assertEqual(logic.help_prev_page("quran", 0), 2)
         self.assertEqual(logic.help_next_page("letters", 0), 0)
@@ -257,7 +258,8 @@ class TestHelpCategories(unittest.TestCase):
         self.assertIsNone(logic.help_parse_footer(None))
         self.assertIsNone(logic.help_parse_footer("hello"))
         self.assertIsNone(logic.help_parse_footer("Memories — page 9 of 2"))
-        self.assertIsNone(logic.help_parse_footer("Memories — page 1 of 9"))
+        # A stale total from an older version still parses (page kept).
+        self.assertEqual(logic.help_parse_footer("Memories — page 1 of 9"), ("memories", 0))
         self.assertIsNone(logic.help_parse_footer("Nope — page 1 of 1"))
 
     def test_quran_category_has_the_voice_commands(self):
@@ -415,21 +417,21 @@ class TestHelpPager(unittest.IsolatedAsyncioTestCase):
         await self._item(view, "keepsake_help_next:comma").callback(inter)
         self.assertEqual(len(inter.response.edits), 1)
         edit = inter.response.edits[0]
-        self.assertEqual(edit["embed"].footer.text, "Memories — page 2 of 2")
+        self.assertEqual(edit["embed"].footer.text, "Memories — page 2 of 3")
         self.assertEqual(edit["embed"].title, "Keepsake — Memories")
         self.assertIsInstance(edit["view"], bot.HelpView)
 
     async def test_next_wraps_within_category(self):
         view = bot.HelpView("comma", with_nav=True)
-        inter = FakeInteraction("Memories — page 2 of 2")
+        inter = FakeInteraction("Memories — page 3 of 3")
         await self._item(view, "keepsake_help_next:comma").callback(inter)
-        self.assertEqual(inter.response.edits[0]["embed"].footer.text, "Memories — page 1 of 2")
+        self.assertEqual(inter.response.edits[0]["embed"].footer.text, "Memories — page 1 of 3")
 
     async def test_prev_wraps_within_category(self):
         view = bot.HelpView("comma", with_nav=True)
         inter = FakeInteraction("Memories — page 1 of 2")
         await self._item(view, "keepsake_help_prev:comma").callback(inter)
-        self.assertEqual(inter.response.edits[0]["embed"].footer.text, "Memories — page 2 of 2")
+        self.assertEqual(inter.response.edits[0]["embed"].footer.text, "Memories — page 3 of 3")
 
     async def test_next_on_index_does_nothing(self):
         # The index has no Prev / Next; a stray nav tap on it is
@@ -455,7 +457,7 @@ class TestHelpPager(unittest.IsolatedAsyncioTestCase):
 
     async def test_jump_back_to_index(self):
         view = bot.HelpView("comma", with_nav=True)
-        inter = FakeInteraction("Memories — page 2 of 2", values=["index"])
+        inter = FakeInteraction("Memories — page 2 of 3", values=["index"])
         await self._item(view, "keepsake_help_jump:comma").callback(inter)
         edit = inter.response.edits[0]
         self.assertEqual(edit["embed"].footer.text, "All categories")
@@ -469,7 +471,7 @@ class TestHelpPager(unittest.IsolatedAsyncioTestCase):
         view = bot.HelpView("comma", with_nav=False)
         inter = FakeInteraction(None, values=["memories"])
         await self._item(view, "keepsake_help_jump:comma").callback(inter)
-        self.assertEqual(inter.response.edits[0]["embed"].footer.text, "Memories — page 1 of 2")
+        self.assertEqual(inter.response.edits[0]["embed"].footer.text, "Memories — page 1 of 3")
 
     async def test_setup_jump_refused_for_non_owner_in_comma_help(self):
         view = bot.HelpView("comma", with_nav=False)

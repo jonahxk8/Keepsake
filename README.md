@@ -8,7 +8,7 @@ backed up — without any setup beyond one command.
 Name the application **Keepsake** in the Developer Portal.
 Everywhere in the code, logs and replies it is Keepsake.
 
-## What it does — twenty-five things
+## What it does — twenty-six things, plus v10
 
 `,` works as the prefix for every command below — `,vault list`,
 `,help`, and so on. Slash commands work too.
@@ -37,8 +37,11 @@ Find, count, and download what is saved.
 
 - `/find <word or date>` — e.g. `/find beach`, `/find 2026-12`, `/find 2026-12-02`
 - `/backup` — how many photos, notes and letters are saved
+- `/backup full` — a full backup zip of everything (owner only)
+- `/backup list` / `/backup restore` — list backups, restore one
+  with a confirmation button (owner only)
 - `/export [month]` — downloads that month as a .txt list and a .json file
-- Prefix: `,find`, `,backup`, `,export`
+- Prefix: `,find`, `,backup`, `,backup full`, `,export`
 
 **4. Private Letters**
 A sealed letter only the two of you can open.
@@ -401,6 +404,74 @@ directly whether ffmpeg, opus and PyNaCl are on the host, and
 when nacl is missing it now says why, e.g.
 "nacl=no (No module named 'nacl')".
 
+**27. Search everything — plain words (v10)**
+`/search first sunset`, `/search pictures from December`,
+`/search the day we cooked`, `,search tag:beach`. One search
+across photos, journal, love notes, letters (metadata; sealed
+text only matches for its author/recipient and is never quoted),
+movies, date nights, cook, pets, sunsets, future home, verses,
+Quran bookmarks and activities. Local only — SQLite FTS5 plus
+fuzzy matching, no AI, no network. Results say why they matched
+and page with Prev / Next.
+
+**28. Timeline, stats, tags, links, important dates (v10)**
+`/timeline` (month by month), `/timeline today` (on this day),
+`/stats`, `/tag add <photo link> <tag>`, `/tag list`,
+`/relate <link> <link>` to link two memories, and
+`/anniversary add 2026-12-02 <label>` + `/anniversary list`.
+Prefix forms work too: `,timeline`, `,stats`, `,tag list`.
+
+**29. Real backups (v10)**
+`/backup full` zips every store plus a database snapshot with
+checksums, keeps the newest 14 on the volume (configurable), and
+attaches the zip when it fits. A daily backup runs automatically.
+`/backup restore` validates checksums, asks for confirmation, and
+takes a safety snapshot of current data first. Owner only.
+
+**30. Health (v10)**
+`/health` (owner only): Discord, database, storage, auth mode,
+background tasks, voice deps, backups, metrics.
+
+Photo links no longer go stale: Discord's signed photo URLs
+expire, so Keepsake re-fetches the original message for a fresh
+link when showing/exporting, and falls back to the durable
+message link — a dead link is never presented as working.
+
+## v10 data layer, privacy and Railway
+
+- **Zero new setup on Railway.** Same worker, same
+  `DISCORD_TOKEN`, same Volume at `/data` with `DATA_DIR=/data`.
+  Everything new lives under `DATA_DIR` (`keepsake.db`,
+  `backups/`) so it survives redeploys on the volume.
+- **Migration is automatic and safe.** On first v10 boot each
+  JSON file is imported into SQLite (report in the logs);
+  originals are never modified, re-runs are no-ops, and every
+  save dual-writes the JSON mirror — rolling back to v9.2 code
+  still reads current data. Corrupt JSON is never overwritten;
+  the database mirror is served and the error is logged.
+  Standalone: `DATA_DIR=/data python scripts/migrate.py`.
+- **Optional allowlist.** Set `KEEPSAKE_USER_IDS` (the two of
+  you) and `KEEPSAKE_OWNER_IDS` (backup/restore/health/setup) on
+  Railway to lock Keepsake to specific people. Unset = original
+  private-server behaviour, with sensitive actions owner-only.
+  All optional variables are listed in `.env.example`; every one
+  has a safe default.
+- **Rollback:** redeploy the previous commit. JSON files are
+  current; `keepsake.db` and `backups/` are simply ignored by
+  old code. If you later return to v10, changed JSON re-imports
+  automatically.
+
+First-boot log lines to expect:
+
+```
+Keepsake v10.0.0 starting (env=production, auth=..., db=sqlite, data=/data)
+Migration memories: imported (N records, 0 invalid) original JSON untouched
+Voice ready: ffmpeg=yes opus=yes nacl=yes
+Synced N slash commands
+Keepsake is online as ... in 1 server(s)
+```
+
+
 ## Auto-setup — one command
 
 ```
@@ -422,12 +493,13 @@ safe. No channel IDs, no config file, no manual setup.
 
 `/help` (or `,help`) lists everything, one category per
 page, with buttons to move and a menu to jump to a category.
-Errors are short, plain, and only visible to you.
+Errors are short and plain; guards and validation errors are only visible to you.
 
 ## What it does NOT do
 
-No daily throwback, no countdown, no games, no levelling, no
-moderation. It does not change, delete, or repost your photos.
+No countdown, no levelling, no
+moderation. (Daily on-this-day is opt-in via
+KEEPSAKE_DAILY_MEMORY_CHANNEL_ID; off by default.) It does not change, delete, or repost your photos.
 It only indexes the photos you post in #memories.
 
 ## Embeds — same style as Wild
@@ -458,11 +530,15 @@ Add Reactions, Use Application Commands, Connect and Speak (for
 Shortcut invite URL (replace `YOUR_CLIENT_ID` with the application's client ID):
 
 ```
-https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot%20applications.commands&permissions=2197933136
+https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot%20applications.commands&permissions=2150747216
 ```
 
-The permissions integer is 2197933136 (the old one, 2147601488,
-plus Connect 16777216 and Speak 33554432). **If the bot was
+The permissions integer is 2150747216 (Manage Channels, View
+Channels, Send Messages, Embed Links, Attach Files, Read Message
+History, Add Reactions, Use Application Commands, Connect
+1048576 and Speak 2097152). An earlier version of this README
+had the Connect/Speak bits wrong — if you invited with the old
+number, re-invite with this one. **If the bot was
 invited before voice was added, re-invite it with this URL** —
 changing the number in the docs does not change what an already
 invited bot can do.
@@ -615,7 +691,7 @@ keepsake/
   tests/test_deen_features.py — offline tests for the dua list, Allah's Names, nikah prep (mocked dates) and surah challenges
   tests/test_quran.py — offline tests for the Quran.com integration (mocked API responses copied from real ones, no live API)
   tests/test_pot.py — offline tests for the photo pot and game pot (draws, no-repeat, both-done rule, reshuffle)
-  tests/test_help.py — offline tests for the `,` prefix and the paged help (coverage of all 90 slash commands, 10 per page, wrap-around, jump menu, setup hidden for non-owner in ,help, no / in ,help, recognised button ids, the one-argument callback rule)
+  tests/test_help.py — offline tests for the `,` prefix and the paged help (coverage of all 99 slash commands, 10 per page, wrap-around, jump menu, setup hidden for non-owner in ,help, no / in ,help, recognised button ids, the one-argument callback rule)
   tests/test_voice.py — offline tests for voice recitation (range validation, audio URL building per ayah/reciter, join/leave/stop state machine, permission check, ffmpeg guard)
   tests/test_reminders.py — offline tests for the Adhan DM reminders (DM send, closed-DM failure, the adhan/pray loops call the DM helper)
   requirements.txt  — discord.py==2.7.1, PyNaCl==1.5.0 (voice encryption)
@@ -642,6 +718,18 @@ keepsake/
 | `/journal view <link>` / `,journal view <link>` | See notes on a photo |
 | `/find <word or date>` / `,find <word or date>` | Find a saved photo |
 | `/backup` / `,backup` | Counts of everything saved |
+| `/backup full` / `,backup full` | Full backup zip of everything (owner only) |
+| `/backup list` / `,backup list` | List full backups (owner only) |
+| `/backup restore` / `,backup restore` | Restore a backup, with confirmation (owner only) |
+| `/search <words>` / `,search <words>` | Search everything saved, in plain words |
+| `/timeline [today]` / `,timeline [today]` | Month by month, or on this day |
+| `/stats` / `,stats` | How much is saved, by kind |
+| `/tag add <link> <tag>` / `,tag add <link> <tag>` | Tag a saved photo |
+| `/tag list` / `,tag list` | Every tag used |
+| `/relate <link> <link>` / `,relate <link> <link>` | Link two memories |
+| `/anniversary add <date> <label>` / `,anniversary add <date> <label>` | Save an important date |
+| `/anniversary list` / `,anniversary list` | Important dates |
+| `/health` / `,health` | Bot, database, backups, metrics (owner only) |
 | `/export [month]` / `,export [month]` | Download a month as .txt + .json |
 | `/letter write <text> [photo link]` / `,letter <text>` | Send a sealed letter |
 | `/letters` / `,letters` | List sealed and opened letters |
@@ -731,7 +819,12 @@ Offline, no token needed:
 
 ```
 python -m unittest discover -s tests -v
+python scripts/load_test.py   # mocked load test, 10k records
 ```
+
+412 tests. See `docs/OVERHAUL_AUDIT.md` for the v10 audit and
+`docs/PRODUCTION_READINESS.md` for the readiness gate with
+measured load numbers and honest remaining limitations.
 
 ## Verified against
 
@@ -766,3 +859,17 @@ three response shapes and falls back to a quran.com link when no
 text comes back. The ayah page URL pattern `quran.com/2/152` was
 verified live. The Quran text itself is never embedded in the
 code — only surah names and verse counts, as metadata.
+
+
+## Changelog
+
+- **v10.0.0** — SQLite data layer with safe JSON migration and
+  dual-write rollback; full backup/restore (daily, retention,
+  checksums); expiring-link refresh; unified plain-words search
+  (FTS5 + fuzzy, sealed-text privacy); timeline/stats/tags/
+  relate/anniversaries; central allowlist auth; resilient
+  Quran.com/Aladhan HTTP (retries, Retry-After, honest failure);
+  health/metrics; optional sharding config; graceful SIGTERM;
+  multi-attachment photos all saved. No command renamed or
+  removed; no new required Railway setup.
+- **v9.2** — explicit nixpacks install so PyNaCl lands.

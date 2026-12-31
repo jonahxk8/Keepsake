@@ -17,6 +17,12 @@ ROOT = os.path.dirname(HERE)
 FORBIDDEN = "".join(["Coa", "chella"])
 
 FILES = ["bot.py", "logic.py", "README.md"]
+for _dir in ("keepsake", "scripts", "docs"):
+    _path = os.path.join(ROOT, _dir)
+    if os.path.isdir(_path):
+        for _name in sorted(os.listdir(_path)):
+            if _name.endswith((".py", ".md")):
+                FILES.append(os.path.join(_dir, _name))
 
 
 class TestNoHomeCity(unittest.TestCase):

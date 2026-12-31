@@ -72,14 +72,44 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import logic
+from keepsake import __version__ as KEEPSAKE_VERSION
+from keepsake import backup as backup_mod
+from keepsake import health as health_mod
+from keepsake import records as records_mod
+from keepsake.auth import AuthPolicy, RateLimiter
+from keepsake.config import load_settings
+from keepsake.httpclient import fetch_json
+from keepsake.links import LinkRefresher
+from keepsake.logsetup import setup_logging
+from keepsake.metrics import Metrics
+from keepsake.store import Store
 
 # ---------------------------------------------------------------- config
 
 TOKEN = os.environ.get("DISCORD_TOKEN", "").strip()
 # Railway: mount a Volume at /data and set DATA_DIR=/data.
 # Locally / on Railway without a volume it defaults to ./data.
-DATA_DIR = Path(os.environ.get("DATA_DIR", "data"))
+SETTINGS = load_settings()
+DATA_DIR = SETTINGS.data_dir
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+logger = setup_logging()
+for _problem in SETTINGS.problems:
+    logger.warning("Config: %s", _problem)
+if not DATA_DIR.is_absolute():
+    logger.warning(
+        "DATA_DIR=%s is relative. On Railway this loses data on redeploy "
+        "unless a Volume is mounted and DATA_DIR=/data is set.", DATA_DIR)
+AUTH = AuthPolicy(SETTINGS.user_ids, SETTINGS.owner_ids)
+if not AUTH.configured:
+    logger.warning(
+        "KEEPSAKE_USER_IDS/KEEPSAKE_OWNER_IDS not set: running in open "
+        "private-server mode (anyone in the server can use Keepsake; "
+        "backup/restore/health require the server owner).")
+METRICS = Metrics()
+RATE_LIMITER = RateLimiter(limit=8, window_seconds=60.0)
+# Bounds concurrent expensive work (search/export/backup) so a burst
+# cannot starve the event loop or the single SQLite writer.
+EXPENSIVE_SEMAPHORE = asyncio.Semaphore(3)
 
 MEMORIES_FILE = DATA_DIR / "memories.json"
 JOURNAL_FILE = DATA_DIR / "journal.json"
@@ -104,6 +134,32 @@ SURAH_FILE = DATA_DIR / "surah.json"
 QURAN_FILE = DATA_DIR / "quran.json"
 QURAN_CACHE_FILE = DATA_DIR / "quran_cache.json"
 POT_FILE = DATA_DIR / "pot.json"
+ANNIVERSARIES_FILE = DATA_DIR / "anniversaries.json"
+
+STORE_FILES = {
+    "memories": MEMORIES_FILE, "journal": JOURNAL_FILE,
+    "letters": LETTERS_FILE, "dates": DATES_FILE, "movies": MOVIES_FILE,
+    "lovenotes": LOVENOTES_FILE, "cook": COOK_FILE, "reading": READING_FILE,
+    "future_home": FUTURE_HOME_FILE, "pets": PETS_FILE,
+    "sunsets": SUNSETS_FILE, "verses": VERSES_FILE, "duas": DUAS_FILE,
+    "outfits": OUTFITS_FILE, "pray": PRAY_FILE, "adhan": ADHAN_FILE,
+    "dua_list": DUA_LIST_FILE, "names": NAMES_FILE,
+    "nikahprep": NIKAH_PREP_FILE, "surah": SURAH_FILE,
+    "quran": QURAN_FILE, "quran_cache": QURAN_CACHE_FILE,
+    "pot": POT_FILE, "anniversaries": ANNIVERSARIES_FILE,
+}
+_FILE_TO_STORE = {str(path): name for name, path in STORE_FILES.items()}
+
+STORE = Store(DATA_DIR, enabled=SETTINGS.db_enabled)
+if STORE.db_ok:
+    for _report in STORE.migrate_all(STORE_FILES):
+        if _report["action"] in ("imported", "corrupt", "failed"):
+            logger.info("Migration %s: %s (%s records, %s invalid) %s",
+                        _report["store"], _report["action"],
+                        _report["imported"], _report["invalid"], _report["note"])
+else:
+    logger.error("Database unavailable (%s); JSON-only mode. "
+                 "Search/backup still work from JSON.", STORE.db_error)
 
 CATEGORY_NAME = "Our Memories"
 CHANNEL_NAMES = {
@@ -146,20 +202,17 @@ def message_embed(text: str) -> discord.Embed:
 
 
 def load_json(path: Path, default: dict) -> dict:
-    try:
-        with path.open(encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else default
-    except (FileNotFoundError, json.JSONDecodeError):
-        return default
+    """Load a feature store via the Store layer: JSON mirror is
+    checked by hash (rollback writes re-import), corrupt JSON falls
+    back to the DB mirror and is never silently reset."""
+    name = _FILE_TO_STORE.get(str(path), Path(path).stem)
+    return STORE.load(name, Path(path), default)
 
 
 def save_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-    tmp.replace(path)
+    """Dual-write: atomic JSON mirror + SQLite transaction."""
+    name = _FILE_TO_STORE.get(str(path), Path(path).stem)
+    STORE.save(name, Path(path), data)
 
 
 def load_memories() -> list:
@@ -388,6 +441,14 @@ def save_letters(letters: list) -> None:
     save_json(LETTERS_FILE, {"letters": letters})
 
 
+def load_anniversaries() -> list:
+    return load_json(ANNIVERSARIES_FILE, {"dates": []}).get("dates", [])
+
+
+def save_anniversaries(dates: list) -> None:
+    save_json(ANNIVERSARIES_FILE, {"dates": dates})
+
+
 # ---------------------------------------------------------------- setup
 
 def find_channel(guild: discord.Guild, name: str) -> discord.TextChannel | None:
@@ -450,7 +511,37 @@ def dua_list_channel(guild: discord.Guild) -> discord.TextChannel | None:
 
 
 def human_member_ids(guild: discord.Guild) -> list[int]:
+    # When an allowlist is configured it defines the pair; otherwise
+    # preserve the original private-server behaviour.
+    if AUTH.configured:
+        return sorted(AUTH.user_ids | AUTH.owner_ids)
     return [m.id for m in guild.members if not m.bot]
+
+
+def is_authorized(user_id) -> bool:
+    return AUTH.is_authorized(user_id)
+
+
+def is_sensitive_user(user_id, guild=None) -> bool:
+    owner_id = guild.owner_id if guild is not None else None
+    return AUTH.is_owner(user_id, owner_id)
+
+
+def rate_limited(user_id, action: str) -> bool:
+    if RATE_LIMITER.allow((action, int(user_id))):
+        return False
+    METRICS.rate_limited()
+    return True
+
+
+async def _deny_interaction(interaction, text: str) -> None:
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(embed=message_embed(text), ephemeral=True)
+        else:
+            await interaction.response.send_message(embed=message_embed(text), ephemeral=True)
+    except discord.DiscordException:
+        pass
 
 
 # ---------------------------------------------------------------- letters view
@@ -480,6 +571,9 @@ class LetterView(discord.ui.View):
         self.add_item(button)
 
     async def open_letter(self, interaction: discord.Interaction):
+        if not is_authorized(interaction.user.id):
+            await _deny_interaction(interaction, "This letter is not for you.")
+            return
         letters = load_letters()
         letter = next((x for x in letters if x.get("id") == self.letter_id), None)
         if letter is None:
@@ -540,6 +634,9 @@ class DuaView(discord.ui.View):
         self.add_item(button)
 
     async def open_dua(self, interaction: discord.Interaction):
+        if not is_authorized(interaction.user.id):
+            await _deny_interaction(interaction, "This dua is for the other person.")
+            return
         duas = load_duas()
         dua = next((x for x in duas if x.get("id") == self.dua_id), None)
         if dua is None:
@@ -674,6 +771,9 @@ class HelpView(discord.ui.View):
         return _help_show_setup(self.flavour, interaction)
 
     async def _show(self, interaction: discord.Interaction, category_key: str, page: int) -> None:
+        if not is_authorized(interaction.user.id):
+            await _deny_interaction(interaction, "Keepsake is private to its two people.")
+            return
         show_setup = self._show_setup(interaction)
         await interaction.response.edit_message(
             embed=help_embed(self.flavour, category_key, page, show_setup),
@@ -807,17 +907,10 @@ async def fetch_adhan_timings(city: str, country: str, method: int, date_ddmmyyy
     Never invents times."""
     query = urllib.parse.urlencode({"city": city, "country": country, "method": method})
     url = f"https://api.aladhan.com/v1/timingsByCity/{date_ddmmyyyy}?{query}"
-
-    def _get():
-        req = urllib.request.Request(url, headers={"User-Agent": "Keepsake/1.0"})
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
-            return None
-
-    payload = await asyncio.to_thread(_get)
+    payload = await fetch_json(url, timeout=SETTINGS.http_timeout,
+                               retries=SETTINGS.http_retries)
     if payload is None:
+        METRICS.api_failure("aladhan")
         return None
     return logic.parse_adhan_response(payload)
 
@@ -825,11 +918,9 @@ async def fetch_adhan_timings(city: str, country: str, method: int, date_ddmmyyy
 async def fetch_quran(path: str, params: dict | None = None, cache_hours: float = 0) -> dict | None:
     """Fetch one thing from the Quran.com API v4 (no key needed).
 
-    path is e.g. "/verses/by_key/2:152". When cache_hours is given,
-    the response is kept in data/quran_cache.json that long — verses
-    never change, so they are cached for 30 days; search results for
-    a day; a random verse is never cached. Returns None when the API
-    does not answer or the response is not JSON. Never invents text.
+    Cached responses live in quran_cache.json (verses 30 days,
+    search a day, random never). Returns None when the API does
+    not answer. Never invents text.
     """
     query = dict(params or {})
     query.setdefault("language", "en")
@@ -839,17 +930,10 @@ async def fetch_quran(path: str, params: dict | None = None, cache_hours: float 
         cached = logic.quran_cache_get(cache, url, cache_hours, now_iso())
         if cached is not None:
             return cached
-
-    def _get():
-        req = urllib.request.Request(url, headers={"User-Agent": "Keepsake/1.0"})
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
-            return None
-
-    payload = await asyncio.to_thread(_get)
+    payload = await fetch_json(url, timeout=SETTINGS.http_timeout,
+                               retries=SETTINGS.http_retries)
     if payload is None:
+        METRICS.api_failure("quran.com")
         return None
     if cache_hours > 0:
         cache = load_quran_cache()
@@ -1092,7 +1176,34 @@ def log_voice_readiness() -> None:
 
 # ---------------------------------------------------------------- bot
 
-class KeepsakeBot(commands.Bot):
+# Scale-ready: single-process by default (current deployment);
+# KEEPSAKE_SHARD_COUNT switches to AutoShardedBot without code changes.
+_BotBase = commands.AutoShardedBot if SETTINGS.shard_count else commands.Bot
+
+
+async def _tree_interaction_check(interaction: discord.Interaction) -> bool:
+    if is_authorized(interaction.user.id):
+        return True
+    await _deny_interaction(interaction, "Keepsake is private to its two people.")
+    return False
+
+
+async def _tree_on_error(interaction: discord.Interaction, error: Exception) -> None:
+    import uuid as _uuid
+    correlation = _uuid.uuid4().hex[:8]
+    name = interaction.command.name if interaction.command else "unknown"
+    METRICS.command(name, ok=False)
+    if isinstance(error, app_commands.CommandOnCooldown):
+        await _deny_interaction(interaction, "Slow down a little — try again in a few seconds. Nothing was saved.")
+        return
+    logger.exception("Slash command %s failed [ref %s]", name, correlation)
+    await _deny_interaction(
+        interaction,
+        "Something went wrong and that command did not finish. "
+        f"Nothing new was saved by it. Try again, or run /health. (ref {correlation})")
+
+
+class KeepsakeBot(_BotBase):
     async def setup_hook(self) -> None:
         # Re-register Open buttons for sealed letters so they survive restarts.
         for letter in load_letters():
@@ -1121,10 +1232,14 @@ class KeepsakeBot(commands.Bot):
         if active:
             ends = parse_iso(active.get("ends_at"))
             now = datetime.now(timezone.utc)
-            if ends is None or ends <= now:
-                state["active"] = None
+            if active.get("collecting"):
+                print("Reading hour: still collecting lines after restart.")
+            elif ends is None or ends <= now:
+                # It rang while the bot was down: enter collecting
+                # state instead of discarding the session.
+                logic.finish_reading_timer(state)
                 save_reading(state)
-                print("Reading hour: an unfinished timer had expired, cleared.")
+                print("Reading hour: timer rang while down; collecting lines now.")
             else:
                 start_reading_task((ends - now).total_seconds())
                 print("Reading hour: resumed a running timer.")
@@ -1134,6 +1249,12 @@ class KeepsakeBot(commands.Bot):
         if not adhan_loop.is_running():
             adhan_loop.start()
         asyncio.create_task(adhan_check_once())
+        self.tree.interaction_check = _tree_interaction_check
+        self.tree.on_error = _tree_on_error
+        for _loop_name in ("backup_loop", "daily_memory_loop", "loop_lag_loop"):
+            _loop = globals().get(_loop_name)
+            if _loop is not None and not _loop.is_running():
+                _loop.start()
         # Voice: one startup line so Railway logs show whether
         # ffmpeg, opus and PyNaCl are actually on this host.
         log_voice_readiness()
@@ -1141,7 +1262,31 @@ class KeepsakeBot(commands.Bot):
         print(f"Synced {len(synced)} slash commands")
 
 
-bot = KeepsakeBot(command_prefix=list(logic.COMMAND_PREFIXES), intents=intents, help_command=None, case_insensitive=True)
+_bot_kwargs = {}
+if SETTINGS.shard_count:
+    _bot_kwargs["shard_count"] = SETTINGS.shard_count
+    if SETTINGS.shard_ids:
+        _bot_kwargs["shard_ids"] = list(SETTINGS.shard_ids)
+bot = KeepsakeBot(command_prefix=list(logic.COMMAND_PREFIXES), intents=intents,
+                  help_command=None, case_insensitive=True, **_bot_kwargs)
+
+
+@bot.check
+async def _global_prefix_check(ctx: commands.Context) -> bool:
+    if is_authorized(ctx.author.id):
+        return True
+    await ctx.send(embed=message_embed("Keepsake is private to its two people."))
+    return False
+
+
+@bot.event
+async def on_command_completion(ctx: commands.Context):
+    METRICS.command(ctx.command.name if ctx.command else "unknown")
+
+
+@bot.event
+async def on_app_command_completion(interaction: discord.Interaction, command):
+    METRICS.command(command.name if command else "unknown")
 
 
 @bot.event
@@ -1152,6 +1297,9 @@ async def on_ready():
 @bot.event
 async def on_message(message: discord.Message):
     if message.author.bot or message.guild is None:
+        await bot.process_commands(message)
+        return
+    if not is_authorized(message.author.id):
         await bot.process_commands(message)
         return
     # Memory Vault: index every photo posted in #memories.
@@ -1174,6 +1322,7 @@ async def on_message(message: discord.Message):
                 channel_id=message.channel.id,
                 guild_id=message.guild.id,
                 created_iso=message.created_at.isoformat(),
+                attachment_id=attachment.id,
             )
             added = logic.add_memory(memories, entry) or added
         if added:
@@ -1196,6 +1345,7 @@ async def on_message(message: discord.Message):
                 channel_id=message.channel.id,
                 guild_id=message.guild.id,
                 created_iso=message.created_at.isoformat(),
+                attachment_id=attachment.id,
             )
             if logic.add_love_note(notes, entry):
                 save_love_notes(notes)
@@ -1217,6 +1367,7 @@ async def on_message(message: discord.Message):
                 channel_id=message.channel.id,
                 guild_id=message.guild.id,
                 created_iso=message.created_at.isoformat(),
+                attachment_id=attachment.id,
             )
             added_home = logic.add_memory(photos, entry) or added_home
         if added_home:
@@ -1296,7 +1447,7 @@ async def on_message(message: discord.Message):
     if (
         message.reference is not None
         and message.reference.message_id is not None
-        and message.content.strip()
+        and (message.content.strip() or message.attachments)
         and not logic.is_command_message(message.content)
     ):
         pot_store = load_pot()
@@ -1325,6 +1476,8 @@ async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
     if payload.guild_id is None:
         return
     if bot.user is not None and payload.user_id == bot.user.id:
+        return
+    if not is_authorized(payload.user_id):
         return
     if str(payload.emoji) == "✅":
         await pot_reaction_done(payload)
@@ -1362,6 +1515,7 @@ async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
                 channel_id=message.channel.id,
                 guild_id=message.guild.id,
                 created_iso=message.created_at.isoformat(),
+                attachment_id=attachment.id,
             )
         )
         added = logic.add_memory(pets, entry) or added
@@ -1373,12 +1527,21 @@ async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
 async def on_command_error(ctx: commands.Context, error: Exception):
     if isinstance(error, commands.CommandNotFound):
         return
-    # Log the full traceback to stdout (Railway logs) BEFORE
-    # answering — a swallowed exception with no log is how the
-    # ,quran join failure stayed undiagnosed. The user still
-    # only sees the short message below.
-    traceback.print_exception(type(error), error, error.__traceback__, file=sys.stdout)
-    await ctx.send(embed=message_embed("Something went wrong. Try again, or run /help."))
+    if isinstance(error, commands.CheckFailure):
+        return  # the check already explained itself
+    correlation = uuid.uuid4().hex[:8]
+    name = getattr(getattr(ctx, "command", None), "name", "unknown")
+    METRICS.command(name, ok=False)
+    # Full traceback to logs only (redacted), never to the user.
+    logger.error("Prefix command %s failed [ref %s]", name, correlation,
+                 exc_info=(type(error), error, error.__traceback__))
+    try:
+        await ctx.send(embed=message_embed(
+            "Something went wrong and that command did not finish. "
+            "Nothing new was saved by it. Try again, or run ,health. "
+            f"(ref {correlation})"))
+    except discord.DiscordException:
+        pass
 
 
 # ---------------------------------------------------------------- shared helpers
@@ -1462,6 +1625,9 @@ async def setup_slash(interaction: discord.Interaction):
     if interaction.guild is None:
         await interaction.response.send_message(embed=message_embed("Run /setup inside your server, not in DMs."), ephemeral=True)
         return
+    if not is_sensitive_user(interaction.user.id, interaction.guild):
+        await _deny_interaction(interaction, "Setup is owner-only. Nothing was changed.")
+        return
     if not interaction.guild.me.guild_permissions.manage_channels:
         await interaction.response.send_message(
             embed=message_embed(
@@ -1497,7 +1663,11 @@ async def setup_slash(interaction: discord.Interaction):
             f"Future home lives in {channels['futurehome'].mention}\n"
             f"Pet photos live in {channels['pets'].mention}\n"
             f"Shared duas live in {channels['duas'].mention}\n\n"
-            "Try it: post a photo in #memories, then run /vault list.",
+            "Try it: post a photo in #memories, then run /vault list.\n"
+            "Invite the other person to this private server, then run /help. "
+            "Keepsake is private: sealed letters and duas only open for the "
+            "people they are for. To lock Keepsake to just the two of you, "
+            "set KEEPSAKE_USER_IDS on Railway (optional).",
         ),
     )
 
@@ -1587,7 +1757,10 @@ async def journal_add_slash(
     entry = logic.make_journal_entry(
         target.id, interaction.user.id, interaction.user.display_name, note, now_iso()
     )
-    logic.add_journal(notes, entry)
+    if not logic.add_journal(notes, entry):
+        await interaction.response.send_message(
+            embed=message_embed("Write a note first. Nothing was saved."), ephemeral=True)
+        return
     save_journal(notes)
     await interaction.response.send_message(
         embed=keepsake_embed("Note saved", f"Saved on the photo from {target.author.display_name}."),
@@ -1641,8 +1814,22 @@ async def find_slash(interaction: discord.Interaction, query: str):
     )
 
 
-@bot.tree.command(name="backup", description="How many photos, notes and letters are saved")
-async def backup_slash(interaction: discord.Interaction):
+@bot.tree.command(name="backup", description="Counts, or a full backup, list and restore")
+@app_commands.describe(action="counts (default), full, list, or restore",
+                       name="Backup filename for restore (blank = latest)",
+                       confirm="For restore: confirm replacing current data")
+async def backup_slash(interaction: discord.Interaction, action: str = "counts",
+                       name: str | None = None, confirm: bool = False):
+    if (action or "counts").strip().lower() != "counts":
+        async def _send(embed=None, view=None, files=None):
+            if interaction.response.is_done():
+                await interaction.followup.send(embed=embed, view=view, files=files or [])
+            else:
+                await interaction.response.send_message(
+                    embed=embed, view=view, files=files or [], ephemeral=True)
+        await handle_backup_action(_send, interaction.user, interaction.guild,
+                                   action, name, confirm)
+        return
     dates = load_dates()
     movies = load_movies()
     adhan_settings = load_adhan()
@@ -1711,9 +1898,12 @@ async def export_slash(interaction: discord.Interaction, month: str | None = Non
     if month is None:
         await interaction.response.send_message(embed=message_embed("No photos saved yet."), ephemeral=True)
         return
-    text = logic.export_month_text(memories, month)
-    data = logic.export_month_text(memories, month)
+    if rate_limited(interaction.user.id, "export"):
+        await _deny_interaction(interaction, "Slow down a little — try again in a few seconds. Nothing was saved.")
+        return
     entries = [m for m in memories if m.get("month") == month]
+    entries = await refresh_entries(entries)
+    text = logic.export_month_text(entries, month)
     payload = json.dumps(entries, indent=2, ensure_ascii=False)
     await interaction.response.send_message(
         embed=keepsake_embed(f"Export — {month}", f"{len(entries)} photos"),
@@ -2002,7 +2192,7 @@ async def lovenote_add_slash(interaction: discord.Interaction, text: str):
 
 @lovenote_group.command(name="list", description="See recent love notes")
 async def lovenote_list_slash(interaction: discord.Interaction):
-    title, description = lovenote_list_text(load_love_notes())
+    title, description = lovenote_list_text(await refresh_entries(load_love_notes(), 'audio_url'))
     await interaction.response.send_message(
         embed=keepsake_embed(title, description)
     )
@@ -2376,7 +2566,7 @@ async def sunset_today_slash(interaction: discord.Interaction):
         )
         return
     await interaction.response.send_message(
-        embed=keepsake_embed("Sunset for two", logic.format_sunset_day(day))
+        embed=keepsake_embed("Sunset for two", logic.format_sunset_day(await refresh_day(day)))
     )
 
 
@@ -2389,7 +2579,7 @@ async def sunset_list_slash(interaction: discord.Interaction):
             embed=keepsake_embed("Sunset for two", "No sunsets saved yet. Add one with /sunset add."),
         )
         return
-    text = "\n\n".join(logic.format_sunset_day(d) for d in days[:PAGE_SIZE])
+    text = "\n\n".join(logic.format_sunset_day(d) for d in await refresh_days(days[:PAGE_SIZE]))
     if len(days) > PAGE_SIZE:
         text += f"\n\nShowing {PAGE_SIZE} of {len(days)}."
     await interaction.response.send_message(
@@ -2581,7 +2771,7 @@ async def outfit_today_slash(interaction: discord.Interaction):
         )
         return
     await interaction.response.send_message(
-        embed=keepsake_embed("Matching outfits", logic.format_outfit_day(day))
+        embed=keepsake_embed("Matching outfits", logic.format_outfit_day(await refresh_day(day)))
     )
 
 
@@ -2594,7 +2784,7 @@ async def outfit_list_slash(interaction: discord.Interaction):
             embed=keepsake_embed("Matching outfits", "No outfits saved yet. Add one with /outfit add."),
         )
         return
-    text = "\n\n".join(logic.format_outfit_day(d) for d in days[:PAGE_SIZE])
+    text = "\n\n".join(logic.format_outfit_day(d) for d in await refresh_days(days[:PAGE_SIZE]))
     if len(days) > PAGE_SIZE:
         text += f"\n\nShowing {PAGE_SIZE} of {len(days)}."
     await interaction.response.send_message(
@@ -3214,6 +3404,9 @@ async def setup_prefix(ctx: commands.Context):
     if ctx.guild is None:
         await ctx.send(embed=message_embed("Run ,setup inside your server, not in DMs."))
         return
+    if not is_sensitive_user(ctx.author.id, ctx.guild):
+        await ctx.send(embed=message_embed("Setup is owner-only. Nothing was changed."))
+        return
     if not ctx.guild.me.guild_permissions.manage_channels:
         await ctx.send(embed=message_embed("I need the Manage Channels permission to set up."))
         return
@@ -3334,7 +3527,15 @@ async def find_prefix(ctx: commands.Context, *, query: str = ""):
 
 
 @bot.command(name="backup")
-async def backup_prefix(ctx: commands.Context):
+async def backup_prefix(ctx: commands.Context, *args: str):
+    if args and args[0].lower() != "counts":
+        action = args[0].lower()
+        name = args[1] if len(args) > 1 and args[1].lower() != "confirm" else None
+        confirm = any(a.lower() == "confirm" for a in args[1:])
+        async def _send(embed=None, view=None, files=None):
+            await ctx.send(embed=embed, view=view, files=files or [])
+        await handle_backup_action(_send, ctx.author, ctx.guild, action, name, confirm)
+        return
     dates = load_dates()
     movies = load_movies()
     adhan_settings = load_adhan()
@@ -3400,8 +3601,12 @@ async def export_prefix(ctx: commands.Context, month: str | None = None):
     if month is None:
         await ctx.send(embed=message_embed("No photos saved yet."))
         return
-    text = logic.export_month_text(memories, month)
+    if rate_limited(ctx.author.id, "export"):
+        await ctx.send(embed=message_embed("Slow down a little — try again in a few seconds. Nothing was saved."))
+        return
     entries = [m for m in memories if m.get("month") == month]
+    entries = await refresh_entries(entries)
+    text = logic.export_month_text(entries, month)
     payload = json.dumps(entries, indent=2, ensure_ascii=False)
     await ctx.send(
         embed=keepsake_embed(f"Export — {month}", f"{len(entries)} photos"),
@@ -3427,6 +3632,9 @@ async def letter_prefix(ctx: commands.Context, *, text: str = ""):
         if maybe_id is not None:
             photo_id = maybe_id
             text = " ".join(words[:-1]).strip()
+    if not text.strip():
+        await ctx.send(embed=message_embed("Write the letter itself, not just a photo link. Nothing was saved."))
+        return
     allowed = human_member_ids(ctx.guild)
     if ctx.author.id not in allowed:
         allowed.append(ctx.author.id)
@@ -3590,7 +3798,7 @@ async def lovenote_prefix(ctx: commands.Context, *args: str):
                 await ctx.send(embed=message_embed("That voice note is already saved."))
             return
     if args and args[0].lower() == "list":
-        title, description = lovenote_list_text(load_love_notes())
+        title, description = lovenote_list_text(await refresh_entries(load_love_notes(), 'audio_url'))
         await ctx.send(embed=keepsake_embed(title, description))
         return
     text = " ".join(args).strip()
@@ -3857,7 +4065,7 @@ async def sunset_prefix(ctx: commands.Context, *args: str):
         if not days:
             await ctx.send(embed=keepsake_embed("Sunset for two", "No sunsets saved yet. Add one with ,sunset add."))
             return
-        text = "\n\n".join(logic.format_sunset_day(d) for d in days[:PAGE_SIZE])
+        text = "\n\n".join(logic.format_sunset_day(d) for d in await refresh_days(days[:PAGE_SIZE]))
         if len(days) > PAGE_SIZE:
             text += f"\n\nShowing {PAGE_SIZE} of {len(days)}."
         await ctx.send(embed=keepsake_embed("Sunset for two", text))
@@ -3868,7 +4076,7 @@ async def sunset_prefix(ctx: commands.Context, *args: str):
         if not day:
             await ctx.send(embed=keepsake_embed("Sunset for two", "No sunsets today yet. Add one with ,sunset add."))
             return
-        await ctx.send(embed=keepsake_embed("Sunset for two", logic.format_sunset_day(day)))
+        await ctx.send(embed=keepsake_embed("Sunset for two", logic.format_sunset_day(await refresh_day(day))))
         return
     if args and args[0].lower() == "add":
         link = None
@@ -3901,7 +4109,7 @@ async def sunset_prefix(ctx: commands.Context, *args: str):
     if not day:
         await ctx.send(embed=keepsake_embed("Sunset for two", "No sunsets today yet. Add one with ,sunset add."))
         return
-    await ctx.send(embed=keepsake_embed("Sunset for two", logic.format_sunset_day(day)))
+    await ctx.send(embed=keepsake_embed("Sunset for two", logic.format_sunset_day(await refresh_day(day))))
 
 
 # ---------------------------------------------------------------- prefix: verse / dua / outfit / pray / adhan
@@ -4013,7 +4221,7 @@ async def outfit_prefix(ctx: commands.Context, *args: str):
         if not days:
             await ctx.send(embed=keepsake_embed("Matching outfits", "No outfits saved yet. Add one with ,outfit add."))
             return
-        text = "\n\n".join(logic.format_outfit_day(d) for d in days[:PAGE_SIZE])
+        text = "\n\n".join(logic.format_outfit_day(d) for d in await refresh_days(days[:PAGE_SIZE]))
         if len(days) > PAGE_SIZE:
             text += f"\n\nShowing {PAGE_SIZE} of {len(days)}."
         await ctx.send(embed=keepsake_embed("Matching outfits", text))
@@ -4024,7 +4232,7 @@ async def outfit_prefix(ctx: commands.Context, *args: str):
         if not day:
             await ctx.send(embed=keepsake_embed("Matching outfits", "No outfits today yet. Add one with ,outfit add."))
             return
-        await ctx.send(embed=keepsake_embed("Matching outfits", logic.format_outfit_day(day)))
+        await ctx.send(embed=keepsake_embed("Matching outfits", logic.format_outfit_day(await refresh_day(day))))
         return
     if args and args[0].lower() == "add":
         link = args[1] if len(args) > 1 else None
@@ -4052,7 +4260,7 @@ async def outfit_prefix(ctx: commands.Context, *args: str):
     if not day:
         await ctx.send(embed=keepsake_embed("Matching outfits", "No outfits today yet. Add one with ,outfit add."))
         return
-    await ctx.send(embed=keepsake_embed("Matching outfits", logic.format_outfit_day(day)))
+    await ctx.send(embed=keepsake_embed("Matching outfits", logic.format_outfit_day(await refresh_day(day))))
 
 
 @bot.command(name="pray")
@@ -5887,9 +6095,725 @@ async def pot_prefix(ctx: commands.Context, *args: str):
     await ctx.send(embed=pot_status_embed(load_pot()))
 
 
+
+# ---------------------------------------------------------------- v10: search / backup / health
+#
+# Everything below is additive: existing commands keep their names,
+# aliases and behaviour. /backup with no action still shows counts;
+# full/list/restore are new actions on the same command.
+
+import time as _time
+
+
+async def _discord_attachment_fetcher(channel_id: int, message_id: int, url_hint: str):
+    channel = bot.get_channel(channel_id)
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(channel_id)
+        except discord.DiscordException:
+            return None
+    try:
+        message = await channel.fetch_message(message_id)
+    except (discord.DiscordException, AttributeError):
+        return None
+    if not message.attachments:
+        return None
+    hint_name = (url_hint or "").split("?")[0].rstrip("/").split("/")[-1]
+    for attachment in message.attachments:
+        if hint_name and attachment.filename == hint_name:
+            return attachment.url
+    return message.attachments[0].url
+
+
+LINK_REFRESHER = LinkRefresher(fetcher=_discord_attachment_fetcher)
+
+
+async def refresh_entries(entries: list, url_key: str = "url") -> list:
+    return await LINK_REFRESHER.refresh_entries(list(entries), url_key)
+
+
+async def refresh_day(day: dict) -> dict:
+    if not isinstance(day, dict):
+        return day
+    out = dict(day)
+    out["entries"] = await refresh_entries(day.get("entries") or [])
+    return out
+
+
+async def refresh_days(days: list) -> list:
+    return [await refresh_day(d) for d in days]
+
+
+def all_records_fresh() -> list:
+    """Unified records, re-importing any JSON changed on disk.
+    Falls back to projecting JSON directly when the DB is down."""
+    if STORE.db_ok:
+        STORE.migrate_all(STORE_FILES)
+        return STORE.all_records()
+    records = []
+    for name, path in STORE_FILES.items():
+        data = STORE.load(name, path, {})
+        projected, _invalid = records_mod.extract_records(name, data)
+        records.extend(projected)
+    return records
+
+
+def run_search(query: str, requester_id) -> list:
+    started = _time.monotonic()
+    records = all_records_fresh()
+    parsed = records_mod.parse_query(query)
+    fts_keys = STORE.fts_keys(parsed["terms"]) if STORE.db_ok else set()
+    results = records_mod.search_records(
+        records, query, requester_id=requester_id,
+        tags_by_key=STORE.tags_by_key(), fts_keys=fts_keys)
+    METRICS.search(_time.monotonic() - started)
+    return results
+
+
+class SearchView(discord.ui.View):
+    """Paged search results. Stateless enough to rebuild: results
+    are held on the view; duplicate taps are harmless re-renders."""
+
+    def __init__(self, query: str, results: list, requester_id: int, page: int = 0):
+        super().__init__(timeout=600)
+        self.query = query
+        self.results = results
+        self.requester_id = requester_id
+        self.page = page
+        self._busy = False
+        prev = discord.ui.Button(label="‹ Prev", style=discord.ButtonStyle.secondary,
+                                 custom_id="keepsake_search_prev")
+        prev.callback = self.go_prev
+        self.add_item(prev)
+        nxt = discord.ui.Button(label="Next ›", style=discord.ButtonStyle.secondary,
+                                custom_id="keepsake_search_next")
+        nxt.callback = self.go_next
+        self.add_item(nxt)
+
+    def embed(self) -> discord.Embed:
+        total_pages = max(1, (len(self.results) + PAGE_SIZE - 1) // PAGE_SIZE)
+        page = self.page % total_pages
+        tags = STORE.tags_by_key()
+        lines = [
+            records_mod.format_result_line(r, tags.get(r["record"]["dedupe_key"]))
+            for r in self.results[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
+        ]
+        description = "\n\n".join(lines) if lines else "Nothing found."
+        if len(description) > 3900:
+            description = description[:3897] + "..."
+        embed = keepsake_embed(f"Search — {self.query}", description)
+        embed.set_footer(text=f"Page {page + 1} of {total_pages} — {len(self.results)} found")
+        return embed
+
+    async def _turn(self, interaction, delta: int):
+        if interaction.user.id != self.requester_id and not is_authorized(interaction.user.id):
+            await _deny_interaction(interaction, "Run your own search to page through it.")
+            return
+        if self._busy:
+            return
+        self._busy = True
+        try:
+            total_pages = max(1, (len(self.results) + PAGE_SIZE - 1) // PAGE_SIZE)
+            self.page = (self.page + delta) % total_pages
+            await interaction.response.edit_message(embed=self.embed(), view=self)
+        finally:
+            self._busy = False
+
+    async def go_prev(self, interaction: discord.Interaction):
+        await self._turn(interaction, -1)
+
+    async def go_next(self, interaction: discord.Interaction):
+        await self._turn(interaction, 1)
+
+
+async def do_search(query: str, requester_id: int):
+    """(embed, view|None) for a unified search."""
+    async with EXPENSIVE_SEMAPHORE:
+        results = await asyncio.to_thread(run_search, query, requester_id)
+    if not results:
+        return keepsake_embed(
+            "Search",
+            f"Nothing found for “{query}”. Try fewer words, a month like "
+            "2026-12, or a kind like sunset, pets, movie, cooked."), None
+    view = SearchView(query, results, requester_id)
+    return view.embed(), view
+
+
+@bot.tree.command(name="search", description="Search everything you saved, in plain words")
+@app_commands.describe(query="e.g. first sunset, pictures from December, the day we cooked")
+async def search_slash(interaction: discord.Interaction, query: str):
+    if rate_limited(interaction.user.id, "search"):
+        await _deny_interaction(interaction, "Slow down a little — try again in a few seconds. Nothing was saved.")
+        return
+    await interaction.response.defer()
+    embed, view = await do_search(query[:200], interaction.user.id)
+    await interaction.followup.send(embed=embed, view=view)
+
+
+@bot.command(name="search")
+async def search_prefix(ctx: commands.Context, *, query: str = ""):
+    if not query.strip():
+        await ctx.send(embed=message_embed(
+            "Tell me what to search: `,search first sunset` or `,search pictures from December`."))
+        return
+    if rate_limited(ctx.author.id, "search"):
+        await ctx.send(embed=message_embed("Slow down a little — try again in a few seconds. Nothing was saved."))
+        return
+    embed, view = await do_search(query[:200], ctx.author.id)
+    await ctx.send(embed=embed, view=view)
+
+
+@bot.tree.command(name="timeline", description="Your memories month by month, or on this day")
+@app_commands.describe(when="Leave blank for the timeline, or 'today' for on-this-day")
+async def timeline_slash(interaction: discord.Interaction, when: str | None = None):
+    await interaction.response.defer()
+    text = await asyncio.to_thread(timeline_text_for, when, interaction.user.id)
+    await interaction.followup.send(embed=keepsake_embed("Timeline", text[:3900]))
+
+
+def timeline_text_for(when: str | None, requester_id: int) -> str:
+    records = all_records_fresh()
+    if when and when.strip().lower() in ("today", "on this day", "on-this-day"):
+        today = datetime.now(timezone.utc).date().isoformat()
+        found = records_mod.on_this_day(records, today, requester_id=requester_id)
+        if not found:
+            return "Nothing saved on this day in earlier years yet."
+        tags = STORE.tags_by_key()
+        return "\n\n".join(
+            records_mod.format_result_line({"record": r, "reasons": ["on this day"]},
+                                           tags.get(r["dedupe_key"]))
+            for r in found[:PAGE_SIZE])
+    return records_mod.timeline_text(records, requester_id=requester_id)
+
+
+@bot.command(name="timeline")
+async def timeline_prefix(ctx: commands.Context, *, when: str = ""):
+    text = await asyncio.to_thread(timeline_text_for, when or None, ctx.author.id)
+    await ctx.send(embed=keepsake_embed("Timeline", text[:3900]))
+
+
+@bot.tree.command(name="stats", description="How much you have saved, by kind")
+async def stats_slash(interaction: discord.Interaction):
+    text = await asyncio.to_thread(
+        lambda: records_mod.stats_text(all_records_fresh(), requester_id=interaction.user.id))
+    await interaction.response.send_message(embed=keepsake_embed("Keepsake stats", text[:3900]))
+
+
+@bot.command(name="stats")
+async def stats_prefix(ctx: commands.Context):
+    text = await asyncio.to_thread(
+        lambda: records_mod.stats_text(all_records_fresh(), requester_id=ctx.author.id))
+    await ctx.send(embed=keepsake_embed("Keepsake stats", text[:3900]))
+
+
+def _record_for_link(link_or_id: str):
+    message_id = logic.parse_message_link_or_id(link_or_id or "")
+    if message_id is None:
+        return None
+    for record in all_records_fresh():
+        if record.get("message_id") == message_id:
+            return record
+    return None
+
+
+tag_group = app_commands.Group(name="tag", description="Tag memories so search can find them")
+
+
+@tag_group.command(name="add", description="Tag a saved photo")
+@app_commands.describe(message_link="Message link or id of the photo", tag="One word, e.g. beach")
+async def tag_add_slash(interaction: discord.Interaction, message_link: str, tag: str):
+    record = _record_for_link(message_link)
+    if record is None:
+        await interaction.response.send_message(
+            embed=message_embed("I could not find that saved photo. Copy its message link and try again. Nothing was saved."),
+            ephemeral=True)
+        return
+    clean = tag.strip().lower().lstrip("#")[:40]
+    if not clean or not STORE.add_tag(record["dedupe_key"], clean, interaction.user.id):
+        await interaction.response.send_message(
+            embed=message_embed("That tag is already on it, or the database is unavailable. Check ,health."),
+            ephemeral=True)
+        return
+    await interaction.response.send_message(
+        embed=keepsake_embed("Tagged", f"Tagged #{clean}. Find it with /search tag:{clean}"))
+
+
+@tag_group.command(name="list", description="Every tag you have used")
+async def tag_list_slash(interaction: discord.Interaction):
+    tags = STORE.all_tags()
+    text = "\n".join(f"#{tag} — {n}" for tag, n in tags) or "No tags yet. Tag a photo with /tag add."
+    await interaction.response.send_message(embed=keepsake_embed("Tags", text[:3900]))
+
+
+bot.tree.add_command(tag_group)
+
+
+@bot.command(name="tag")
+async def tag_prefix(ctx: commands.Context, *args: str):
+    if args and args[0].lower() == "list":
+        tags = STORE.all_tags()
+        text = "\n".join(f"#{tag} — {n}" for tag, n in tags) or "No tags yet. Tag a photo with `,tag add <link> <tag>`."
+        await ctx.send(embed=keepsake_embed("Tags", text[:3900]))
+        return
+    if len(args) >= 3 and args[0].lower() == "add":
+        record = _record_for_link(args[1])
+        clean = args[2].strip().lower().lstrip("#")[:40]
+        if record is None or not STORE.add_tag(record["dedupe_key"], clean, ctx.author.id):
+            await ctx.send(embed=message_embed("Could not tag that. Check the photo link, or it is already tagged. Nothing was saved."))
+            return
+        await ctx.send(embed=keepsake_embed("Tagged", f"Tagged #{clean}. Find it with `,search tag:{clean}`"))
+        return
+    await ctx.send(embed=message_embed("Use `,tag add <photo link> <tag>` or `,tag list`."))
+
+
+@bot.tree.command(name="relate", description="Link two saved memories together")
+@app_commands.describe(first_link="Message link or id of the first memory",
+                       second_link="Message link or id of the second memory",
+                       relation="How they relate, e.g. same-day")
+async def relate_slash(interaction: discord.Interaction, first_link: str,
+                       second_link: str, relation: str = "related"):
+    first = _record_for_link(first_link)
+    second = _record_for_link(second_link)
+    if first is None or second is None:
+        await interaction.response.send_message(
+            embed=message_embed("I could not find both of those saved memories. Check the links. Nothing was saved."),
+            ephemeral=True)
+        return
+    if not STORE.add_relationship(first["dedupe_key"], second["dedupe_key"],
+                                  relation, interaction.user.id):
+        await interaction.response.send_message(
+            embed=message_embed("Those are already linked, or the database is unavailable. Check /health."),
+            ephemeral=True)
+        return
+    await interaction.response.send_message(
+        embed=keepsake_embed("Linked", f"Linked: {first['title'][:60]} ↔ {second['title'][:60]}"))
+
+
+@bot.command(name="relate")
+async def relate_prefix(ctx: commands.Context, *args: str):
+    if len(args) < 2:
+        await ctx.send(embed=message_embed("Use `,relate <photo link> <photo link> [relation]`."))
+        return
+    first = _record_for_link(args[0])
+    second = _record_for_link(args[1])
+    relation = args[2] if len(args) > 2 else "related"
+    if first is None or second is None or not STORE.add_relationship(
+            first["dedupe_key"], second["dedupe_key"], relation, ctx.author.id):
+        await ctx.send(embed=message_embed("Could not link those. Check both links, or they are already linked. Nothing was saved."))
+        return
+    await ctx.send(embed=keepsake_embed("Linked", f"Linked: {first['title'][:60]} ↔ {second['title'][:60]}"))
+
+
+anniversary_group = app_commands.Group(name="anniversary", description="Important dates")
+
+
+@anniversary_group.command(name="add", description="Save an important date")
+@app_commands.describe(date="Date like 2026-12-02", label="What the date is")
+async def anniversary_add_slash(interaction: discord.Interaction, date: str, label: str):
+    ok, text = add_anniversary(date, label, interaction.user)
+    await interaction.response.send_message(
+        embed=keepsake_embed("Important date", text) if ok else message_embed(text),
+        ephemeral=not ok)
+
+
+@anniversary_group.command(name="list", description="Your important dates")
+async def anniversary_list_slash(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        embed=keepsake_embed("Important dates", anniversary_list_text()))
+
+
+bot.tree.add_command(anniversary_group)
+
+
+def add_anniversary(date_text: str, label: str, user) -> tuple[bool, str]:
+    cleaned = (date_text or "").strip().replace("/", "-")
+    try:
+        parsed = datetime.strptime(cleaned, "%Y-%m-%d").date()
+    except ValueError:
+        return False, "Use a date like 2026-12-02. Nothing was saved."
+    if not (label or "").strip():
+        return False, "Give the date a label. Nothing was saved."
+    dates = load_anniversaries()
+    entry = {"date": parsed.isoformat(), "label": label.strip()[:120],
+             "added_by_id": user.id, "added_by_name": user.display_name,
+             "created_at": now_iso()}
+    if any(d.get("date") == entry["date"] and d.get("label") == entry["label"] for d in dates):
+        return False, "That date is already saved."
+    dates.append(entry)
+    save_anniversaries(dates)
+    return True, f"Saved {entry['date']} — {entry['label']}."
+
+
+def anniversary_list_text() -> str:
+    dates = sorted(load_anniversaries(), key=lambda d: d.get("date") or "")
+    if not dates:
+        return "No important dates yet. Add one with /anniversary add."
+    today = datetime.now(timezone.utc).date()
+    lines = []
+    for entry in dates:
+        try:
+            when = datetime.strptime(entry["date"], "%Y-%m-%d").date()
+            years = today.year - when.year - ((today.month, today.day) < (when.month, when.day))
+            suffix = f" — {years} year(s)" if years > 0 else ""
+        except (ValueError, KeyError):
+            suffix = ""
+        lines.append(f"{entry.get('date')} — {entry.get('label')}{suffix}")
+    return "\n".join(lines)
+
+
+@bot.command(name="anniversary")
+async def anniversary_prefix(ctx: commands.Context, *args: str):
+    if args and args[0].lower() == "add" and len(args) >= 3:
+        ok, text = add_anniversary(args[1], " ".join(args[2:]), ctx.author)
+        await ctx.send(embed=keepsake_embed("Important date", text) if ok else message_embed(text))
+        return
+    if not args or args[0].lower() == "list":
+        await ctx.send(embed=keepsake_embed("Important dates", anniversary_list_text()))
+        return
+    await ctx.send(embed=message_embed("Use `,anniversary add 2026-12-02 <label>` or `,anniversary list`."))
+
+
+# ---------------------------------------------------------------- backup actions
+
+def create_full_backup(kind: str = "manual"):
+    path = backup_mod.create_backup(DATA_DIR, STORE_FILES, store=STORE, kind=kind)
+    backup_mod.prune_backups(DATA_DIR, SETTINGS.backup_keep)
+    return path
+
+
+class RestoreConfirmView(discord.ui.View):
+    def __init__(self, backup_name: str, requester_id: int):
+        super().__init__(timeout=120)
+        self.backup_name = backup_name
+        self.requester_id = requester_id
+        self._done = False
+        confirm = discord.ui.Button(label="Restore it", style=discord.ButtonStyle.danger,
+                                    custom_id=f"keepsake_restore_confirm:{backup_name}")
+        confirm.callback = self.confirm
+        self.add_item(confirm)
+        cancel = discord.ui.Button(label="Cancel", style=discord.ButtonStyle.secondary,
+                                   custom_id="keepsake_restore_cancel")
+        cancel.callback = self.cancel
+        self.add_item(cancel)
+
+    async def confirm(self, interaction: discord.Interaction):
+        if interaction.user.id != self.requester_id or self._done:
+            await _deny_interaction(interaction, "Only the person who asked can confirm this restore.")
+            return
+        self._done = True
+        await interaction.response.defer()
+        path = backup_mod.backups_dir(DATA_DIR) / self.backup_name
+        ok, text = await asyncio.to_thread(
+            backup_mod.restore_backup, DATA_DIR, path, STORE_FILES, store=STORE)
+        await interaction.followup.send(
+            embed=keepsake_embed("Restore", text) if ok else message_embed(text))
+
+    async def cancel(self, interaction: discord.Interaction):
+        self._done = True
+        await interaction.response.edit_message(
+            embed=message_embed("Restore cancelled. Nothing was changed."), view=None)
+
+
+async def handle_backup_action(send, user, guild, action: str,
+                               name: str | None = None, confirm: bool = False):
+    """send(embed=..., view=..., files=...) coroutine callable."""
+    action = (action or "counts").strip().lower()
+    if action == "counts":
+        return False  # caller renders the original counts view
+    if not is_sensitive_user(user.id, guild):
+        await send(embed=message_embed(
+            "Full backup, list and restore are owner-only. "
+            "Nothing was changed. The owner can run it, or set "
+            "KEEPSAKE_OWNER_IDS on Railway."))
+        return True
+    if rate_limited(user.id, "backup"):
+        await send(embed=message_embed("Slow down a little — try again in a few seconds. Nothing was changed."))
+        return True
+    if action == "full":
+        async with EXPENSIVE_SEMAPHORE:
+            path = await asyncio.to_thread(create_full_backup, "manual")
+        size_kb = max(1, path.stat().st_size // 1024)
+        files = None
+        if path.stat().st_size <= 8 * 1024 * 1024:
+            files = [discord.File(str(path), filename=path.name)]
+        await send(
+            embed=keepsake_embed(
+                "Full backup saved",
+                f"{path.name} ({size_kb} KB) — every store plus the database, "
+                f"kept on the volume (newest {SETTINGS.backup_keep} kept)."
+                + ("\nAttached here too — save it somewhere safe." if files
+                   else "\nToo large to attach; it is safe on the volume.")),
+            files=files)
+        return True
+    if action == "list":
+        backups = backup_mod.list_backups(DATA_DIR)
+        if not backups:
+            await send(embed=keepsake_embed("Backups", "No full backups yet. Run /backup full."))
+            return True
+        lines = [f"{p.name} — {max(1, p.stat().st_size // 1024)} KB" for p in backups[:PAGE_SIZE]]
+        await send(embed=keepsake_embed("Backups", "\n".join(lines)))
+        return True
+    if action == "restore":
+        backups = backup_mod.list_backups(DATA_DIR)
+        target = None
+        if name:
+            target = next((p for p in backups if p.name == name), None)
+        elif backups:
+            target = backups[0]
+        if target is None:
+            await send(embed=message_embed("No backup with that name. Run /backup list first. Nothing was changed."))
+            return True
+        ok, message, _manifest = await asyncio.to_thread(backup_mod.validate_backup, target)
+        if not ok:
+            await send(embed=message_embed(f"{message} Nothing was changed."))
+            return True
+        if not confirm:
+            await send(
+                embed=keepsake_embed(
+                    "Restore this backup?",
+                    f"{target.name}\n\nThis replaces current data with the backup. "
+                    "A safety snapshot of current data is taken first, so it can be undone."),
+                view=RestoreConfirmView(target.name, user.id))
+            return True
+        ok, text = await asyncio.to_thread(
+            backup_mod.restore_backup, DATA_DIR, target, STORE_FILES, store=STORE)
+        await send(embed=keepsake_embed("Restore", text) if ok else message_embed(text))
+        return True
+    await send(embed=message_embed(
+        "Use /backup for counts, /backup full, /backup list, or /backup restore. Nothing was changed."))
+    return True
+
+
+# ---------------------------------------------------------------- health / admin / delete
+
+def health_text(guild=None) -> str:
+    backups = backup_mod.list_backups(DATA_DIR)
+    voice = {"ffmpeg": "yes" if shutil.which("ffmpeg") else "no",
+             "opus": "yes" if discord.opus.is_loaded() else "no",
+             "nacl": _nacl_status()}
+    tasks_status = {
+        "adhan": adhan_loop.is_running(),
+        "backup": backup_loop.is_running(),
+        "daily-memory": daily_memory_loop.is_running(),
+        "reading": reading_task is not None and not reading_task.done(),
+    }
+    shard = "single process"
+    if SETTINGS.shard_count:
+        shard = f"sharded x{SETTINGS.shard_count}"
+        if getattr(bot, "shards", None):
+            shard += f" ({len(bot.shards)} connected)"
+    text = health_mod.health_lines(
+        version=KEEPSAKE_VERSION,
+        discord_ok=bot.is_ready(),
+        guild_count=len(bot.guilds),
+        store=STORE, data_dir=DATA_DIR, auth_mode=SETTINGS.auth_mode,
+        tasks=tasks_status, voice=voice,
+        backup_count=len(backups),
+        last_backup=backups[0].name if backups else None,
+        api_status={"Gateway": shard,
+                    "Liveness": "process running",
+                    "Readiness": "ready" if bot.is_ready() and STORE.db_ok else
+                                 ("ready (JSON-only)" if bot.is_ready() else "starting")})
+    return text + "\n\n" + METRICS.text()
+
+
+@bot.tree.command(name="health", description="Check the bot, database and backups")
+async def health_slash(interaction: discord.Interaction):
+    if not is_sensitive_user(interaction.user.id, interaction.guild):
+        await _deny_interaction(interaction, "Health is owner-only.")
+        return
+    await interaction.response.send_message(
+        embed=keepsake_embed("Keepsake health", health_text(interaction.guild)[:3900]),
+        ephemeral=True)
+
+
+@bot.command(name="health")
+async def health_prefix(ctx: commands.Context):
+    if not is_sensitive_user(ctx.author.id, ctx.guild):
+        await ctx.send(embed=message_embed("Health is owner-only."))
+        return
+    await ctx.send(embed=keepsake_embed("Keepsake health", health_text(ctx.guild)[:3900]))
+
+
+def delete_user_data(user_id: int) -> dict:
+    """Remove one person's own entries across stores (confirmed,
+    owner-run). Letters/duas they received stay sealed to others;
+    shared history entries are kept but anonymised where they are
+    the sole author. Returns counts per store."""
+    uid = int(user_id)
+    counts = {}
+    memories = [m for m in load_memories() if m.get("author_id") != uid]
+    counts["memories"] = len(load_memories()) - len(memories)
+    save_memories(memories)
+    journal = [n for n in load_journal() if n.get("author_id") != uid]
+    counts["journal"] = len(load_journal()) - len(journal)
+    save_journal(journal)
+    letters = [x for x in load_letters() if x.get("author_id") != uid]
+    counts["letters"] = len(load_letters()) - len(letters)
+    save_letters(letters)
+    duas = [x for x in load_duas() if x.get("author_id") != uid]
+    counts["duas"] = len(load_duas()) - len(duas)
+    save_duas(duas)
+    notes = [n for n in load_love_notes() if n.get("author_id") != uid]
+    counts["lovenotes"] = len(load_love_notes()) - len(notes)
+    save_love_notes(notes)
+    home = [p for p in load_future_home() if p.get("author_id") != uid]
+    counts["future_home"] = len(load_future_home()) - len(home)
+    save_future_home(home)
+    pets = [p for p in load_pets() if p.get("author_id") != uid]
+    counts["pets"] = len(load_pets()) - len(pets)
+    save_pets(pets)
+    dua_list = [d for d in load_dua_list() if d.get("author_id") != uid]
+    counts["dua_list"] = len(load_dua_list()) - len(dua_list)
+    save_dua_list(dua_list)
+    return counts
+
+
+
+@bot.tree.command(name="forget", description="Delete one person's saved entries (owner only)")
+@app_commands.describe(user_id="Discord user id whose entries to delete",
+                       confirm="Must be true — this cannot be undone except from a backup")
+async def forget_slash(interaction: discord.Interaction, user_id: str, confirm: bool = False):
+    if not is_sensitive_user(interaction.user.id, interaction.guild):
+        await _deny_interaction(interaction, "Deleting data is owner-only. Nothing was changed.")
+        return
+    if not confirm or not user_id.strip().isdigit():
+        await _deny_interaction(
+            interaction,
+            "Nothing was deleted. Run /forget with the user id and confirm=true. "
+            "A full backup is taken first.")
+        return
+    await interaction.response.defer(ephemeral=True)
+    await asyncio.to_thread(create_full_backup, "pre-delete")
+    counts = await asyncio.to_thread(delete_user_data, int(user_id.strip()))
+    total = sum(counts.values())
+    await interaction.followup.send(
+        embed=keepsake_embed("Deleted", f"Removed {total} entries for that person. "
+                             "A backup from before the deletion is on the volume."),
+        ephemeral=True)
+
+
+@bot.command(name="forget")
+async def forget_prefix(ctx: commands.Context, *args: str):
+    if not is_sensitive_user(ctx.author.id, ctx.guild):
+        await ctx.send(embed=message_embed("Deleting data is owner-only. Nothing was changed."))
+        return
+    if len(args) < 2 or not args[0].isdigit() or args[1].lower() != "confirm":
+        await ctx.send(embed=message_embed(
+            "Nothing was deleted. Use `,forget <user id> confirm`. A full backup is taken first."))
+        return
+    await asyncio.to_thread(create_full_backup, "pre-delete")
+    counts = await asyncio.to_thread(delete_user_data, int(args[0]))
+    await ctx.send(embed=keepsake_embed(
+        "Deleted", f"Removed {sum(counts.values())} entries for that person. "
+        "A backup from before the deletion is on the volume."))
+
+
+# ---------------------------------------------------------------- background tasks
+
+@tasks.loop(hours=24)
+async def backup_loop() -> None:
+    if not SETTINGS.backup_daily:
+        return
+    try:
+        path = await asyncio.to_thread(create_full_backup, "daily")
+        logger.info("Daily backup saved: %s", path.name)
+        if SETTINGS.backup_dm_owner:
+            for owner_id in sorted(SETTINGS.owner_ids):
+                user = bot.get_user(owner_id)
+                if user is not None and path.stat().st_size <= 8 * 1024 * 1024:
+                    try:
+                        await user.send(
+                            embed=keepsake_embed("Daily Keepsake backup", path.name),
+                            file=discord.File(str(path), filename=path.name))
+                    except discord.DiscordException:
+                        pass
+    except Exception:
+        logger.exception("Daily backup failed")
+
+
+@backup_loop.before_loop
+async def _before_backup_loop():
+    await bot.wait_until_ready()
+
+
+@tasks.loop(hours=24)
+async def daily_memory_loop() -> None:
+    channel_id = SETTINGS.daily_memory_channel_id
+    if not channel_id:
+        return
+    try:
+        channel = bot.get_channel(channel_id)
+        if channel is None:
+            return
+        today = datetime.now(timezone.utc).date().isoformat()
+        found = await asyncio.to_thread(
+            lambda: records_mod.on_this_day(all_records_fresh(), today))
+        anniversaries = [d for d in load_anniversaries()
+                         if (d.get("date") or "")[5:10] == today[5:10]]
+        if not found and not anniversaries:
+            return
+        lines = [f"On this day — {today}"]
+        for entry in anniversaries:
+            lines.append(f"Important date: {entry.get('label')} ({entry.get('date')})")
+        tags = STORE.tags_by_key()
+        for record in found[:5]:
+            lines.append(records_mod.format_result_line(
+                {"record": record, "reasons": ["on this day"]},
+                tags.get(record["dedupe_key"])))
+        await channel.send(embed=keepsake_embed("Keepsake", "\n\n".join(lines)[:3900]))
+    except Exception:
+        logger.exception("Daily memory failed")
+
+
+@daily_memory_loop.before_loop
+async def _before_daily_memory_loop():
+    await bot.wait_until_ready()
+
+
+@tasks.loop(seconds=30)
+async def loop_lag_loop() -> None:
+    started = _time.monotonic()
+    await asyncio.sleep(0)
+    METRICS.loop_lag(_time.monotonic() - started)
+
+
+@adhan_loop.error
+async def _adhan_loop_error(error: Exception) -> None:
+    logger.exception("Adhan loop error (loop keeps running): %s", error)
+    METRICS.api_failure("adhan-loop")
+
+
 # ---------------------------------------------------------------- main
+
+def _install_signal_handlers() -> None:
+    """Railway sends SIGTERM on redeploy: close cleanly so the DB
+    WAL checkpoints and no write is cut in half."""
+    import signal
+
+    def _handle(signum, _frame):
+        logger.info("Received signal %s; shutting down cleanly.", signum)
+        try:
+            STORE.close()
+        finally:
+            raise SystemExit(0)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, _handle)
+        except (ValueError, OSError):
+            pass
+
 
 if __name__ == "__main__":
     if not TOKEN:
-        raise SystemExit("Missing DISCORD_TOKEN. Set it in Railway variables, or in a local .env file.")
+        logger.error(
+            "DISCORD_TOKEN is not set. On Railway: service -> Variables -> "
+            "add DISCORD_TOKEN, and mount a Volume at /data with "
+            "DATA_DIR=/data. Keepsake cannot start without the token.")
+        raise SystemExit(2)
+    _install_signal_handlers()
+    logger.info("Keepsake v%s starting (env=%s, auth=%s, db=%s, data=%s)",
+                KEEPSAKE_VERSION, SETTINGS.environment, SETTINGS.auth_mode,
+                "sqlite" if STORE.db_ok else "json-only", DATA_DIR)
     bot.run(TOKEN)

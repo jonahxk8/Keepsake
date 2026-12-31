@@ -97,11 +97,13 @@ def make_memory_entry(
     channel_id: int,
     guild_id: int | None,
     created_iso: str,
+    attachment_id: int | None = None,
 ) -> dict:
     month = month_key_from_iso(created_iso)
     date = (created_iso or "")[:10]
     return {
         "id": str(message_id),
+        "attachment_id": int(attachment_id) if attachment_id else None,
         "message_id": int(message_id),
         "channel_id": int(channel_id),
         "guild_id": int(guild_id) if guild_id else None,
@@ -120,11 +122,21 @@ def make_memory_entry(
     }
 
 
+def _memory_key(entry: dict):
+    """Identity of one saved photo: the attachment when known, else
+    message + URL. (Message id alone lost every photo after the
+    first in a multi-photo message.)"""
+    if entry.get("attachment_id"):
+        return ("attachment", entry["attachment_id"])
+    return ("message-url", entry.get("message_id"), entry.get("url") or "")
+
+
 def add_memory(memories: list, entry: dict) -> bool:
-    """Add a memory unless its message id is already saved. True if added."""
+    """Add a memory unless that exact photo is already saved."""
     if not entry or not entry.get("message_id"):
         return False
-    if any(m.get("message_id") == entry["message_id"] for m in memories):
+    key = _memory_key(entry)
+    if any(_memory_key(m) == key for m in memories):
         return False
     memories.append(entry)
     return True
@@ -195,6 +207,8 @@ def format_memory_line(entry: dict) -> str:
         line += f" — {caption}"
     if entry.get("jump_url"):
         line += f" — <{entry['jump_url']}>"
+    if entry.get("url_refreshed") and entry.get("url"):
+        line += f"\n  photo: <{entry['url']}>"
     return line
 
 
@@ -205,8 +219,12 @@ def export_month_text(memories: list, month: str) -> str:
     lines = [f"Keepsake export — {month} ({len(entries)} photos)", ""]
     for entry in entries:
         lines.append(format_memory_line(entry))
+        if entry.get("jump_url"):
+            lines.append(f"  message: {entry['jump_url']}")
         if entry.get("url"):
             lines.append(f"  photo: {entry['url']}")
+        elif entry.get("url_expired"):
+            lines.append("  photo: (direct link expired — open the message link above)")
     return "\n".join(lines) + "\n"
 
 
@@ -267,11 +285,25 @@ def make_letter(
     }
 
 
+def _safe_ids(values) -> list:
+    out = []
+    for value in values or []:
+        try:
+            out.append(int(value))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def can_open_letter(letter: dict, user_id: int) -> bool:
     """Only the author and the other member(s) listed at write time."""
     if not letter:
         return False
-    return int(user_id) in [int(i) for i in letter.get("allowed_ids", [])]
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return False
+    return uid in _safe_ids(letter.get("allowed_ids", []))
 
 
 def mark_opened(letter: dict, user_id: int) -> bool:
@@ -279,7 +311,7 @@ def mark_opened(letter: dict, user_id: int) -> bool:
     if not letter or not can_open_letter(letter, user_id):
         return False
     opened = letter.setdefault("opened_by", [])
-    if int(user_id) in [int(i) for i in opened]:
+    if int(user_id) in _safe_ids(opened):
         return False
     opened.append(int(user_id))
     if opened:
@@ -513,6 +545,8 @@ def format_love_note_line(entry: dict) -> str:
             line += f" — {caption}"
         if entry.get("audio_url"):
             line += f" — <{entry['audio_url']}>"
+        elif entry.get("jump_url"):
+            line += f" — <{entry['jump_url']}>"
         return line
     text = (entry.get("text") or "").strip()
     text = text if len(text) <= 80 else text[:77] + "..."
@@ -547,6 +581,7 @@ def attach_cook_photo(
             existing.update(
                 {
                     "url": photo_url or "",
+                    "message_id": int(message_id),
                     "jump_url": jump_url or "",
                     "created_at": created_iso or "",
                 }
@@ -781,6 +816,8 @@ def format_sunset_day(day: dict) -> str:
             line += f" — {place}"
         if entry.get("jump_url"):
             line += f" — <{entry['jump_url']}>"
+        if entry.get("url_refreshed") and entry.get("url"):
+            line += f"\n    photo: <{entry['url']}>"
         lines.append(line)
     if not sunset_day_complete(day):
         lines.append("  Waiting for the other person's sunset.")
@@ -891,9 +928,14 @@ def can_open_dua(dua: dict, user_id: int) -> bool:
     """Only the recipient can open a dua — never the person who wrote it."""
     if not dua:
         return False
-    if int(user_id) == int(dua.get("author_id", -1)):
+    try:
+        uid = int(user_id)
+        author = int(dua.get("author_id", -1))
+    except (TypeError, ValueError):
         return False
-    return int(user_id) in [int(i) for i in dua.get("allowed_ids", [])]
+    if uid == author:
+        return False
+    return uid in _safe_ids(dua.get("allowed_ids", []))
 
 
 def mark_dua_opened(dua: dict, user_id: int) -> bool:
@@ -901,7 +943,7 @@ def mark_dua_opened(dua: dict, user_id: int) -> bool:
     if not dua or not can_open_dua(dua, user_id):
         return False
     opened = dua.setdefault("opened_by", [])
-    if int(user_id) in [int(i) for i in opened]:
+    if int(user_id) in _safe_ids(opened):
         return False
     opened.append(int(user_id))
     if opened:
@@ -985,6 +1027,8 @@ def format_outfit_day(day: dict) -> str:
         line = f"  {entry.get('user_name', 'unknown')}"
         if entry.get("jump_url"):
             line += f" — <{entry['jump_url']}>"
+        if entry.get("url_refreshed") and entry.get("url"):
+            line += f"\n    photo: <{entry['url']}>"
         lines.append(line)
     if not outfit_day_complete(day):
         lines.append("  Waiting for the other person's outfit.")
@@ -2993,7 +3037,15 @@ HELP_CATEGORIES = [
             ("journal add", "add a note to a photo"),
             ("journal view", "see the notes on a photo"),
             ("find", "find a saved photo by word, name or date"),
-            ("backup", "how many photos, notes and letters are saved"),
+            ("search", "search everything you saved, in plain words"),
+            ("timeline", "your memories month by month, or on this day"),
+            ("stats", "how much you have saved, by kind"),
+            ("tag add", "tag a photo so search can find it"),
+            ("tag list", "every tag you have used"),
+            ("relate", "link two saved memories together"),
+            ("anniversary add", "save an important date"),
+            ("anniversary list", "your important dates"),
+            ("backup", "counts, or a full backup, list and restore"),
             ("export", "download one month of photos as a list"),
             ("home list", "see your future-home board"),
             ("home search", "search the future-home board"),
@@ -3112,6 +3164,8 @@ HELP_CATEGORIES = [
         "title": "Keepsake — Setup & help",
         "entries": [
             ("setup", "create the memory channels"),
+            ("health", "check the bot, database and backups"),
+            ("forget", "delete one person's saved entries (owner only)"),
             ("help", "this help, category by category"),
         ],
     },
@@ -3218,10 +3272,12 @@ def help_parse_footer(footer_text: str | None) -> tuple[str, int] | None:
     menu, number, total = match.group(1), int(match.group(2)), int(match.group(3))
     for category in HELP_CATEGORIES:
         if category["menu"] == menu and 1 <= number <= total:
-            # The total must match the category's real page count,
-            # with setup shown or hidden — either is a real footer.
-            if total in (help_category_page_total(category),):
-                return (category["key"], number - 1)
+            # Accept footers from older versions whose page total
+            # has since changed (commands were added): the page
+            # number still identifies where the reader was, clamped
+            # to the current total.
+            current = help_category_page_total(category)
+            return (category["key"], min(number, current) - 1)
     return None
 
 
@@ -3271,7 +3327,7 @@ HELP_PREV_CUSTOM_ID = "keepsake_help_prev"
 HELP_NEXT_CUSTOM_ID = "keepsake_help_next"
 HELP_JUMP_CUSTOM_ID = "keepsake_help_jump"
 HELP_BUTTON_IDS = (HELP_PREV_CUSTOM_ID, HELP_NEXT_CUSTOM_ID, HELP_JUMP_CUSTOM_ID)
-RECOGNISED_BUTTON_PREFIXES = ("keepsake_open:", "keepsake_dua_open:")
+RECOGNISED_BUTTON_PREFIXES = ("keepsake_open:", "keepsake_dua_open:", "keepsake_search_prev", "keepsake_search_next", "keepsake_restore_confirm:", "keepsake_restore_cancel")
 
 
 def is_recognised_button_custom_id(custom_id: str | None) -> bool:

@@ -65,10 +65,10 @@ class TestOnCommandError(unittest.IsolatedAsyncioTestCase):
         self.assertIn("boom in the voice handshake", logged)
         # The user still only sees the short message.
         self.assertEqual(len(ctx.sent), 1)
-        self.assertEqual(
-            ctx.sent[0]["embed"].description,
-            "Something went wrong. Try again, or run /help.",
-        )
+        description = ctx.sent[0]["embed"].description
+        self.assertIn("Something went wrong", description)
+        self.assertIn("Nothing new was saved", description)
+        self.assertNotIn("Traceback", description)
 
     async def test_command_not_found_stays_silent(self):
         ctx = FakeCtx()
