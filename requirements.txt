@@ -1,4 +1,10 @@
 discord.py==2.7.1
 PyNaCl==1.5.0
-davey==0.2.3
+# davey MUST stay below 0.2 with discord.py 2.7.1: davey 0.2
+# changed its DAVE key-transition API and discord.py does not
+# call the new transition methods, so the DAVE session never
+# becomes ready, opus frames go out unencrypted, clients reject
+# them, and the bot shows as speaking but is silent. Verified
+# live 2026-12-31; unpin only when discord.py handles davey 0.2.
+davey>=0.1.6,<0.2
 Pillow==11.3.0

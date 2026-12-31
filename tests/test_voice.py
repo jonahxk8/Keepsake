@@ -28,6 +28,7 @@ import asyncio
 import contextlib
 import io
 import os
+import pathlib
 import sys
 import tempfile
 import unittest
@@ -529,10 +530,18 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         source = mock.patch.object(
             bot, "make_ffmpeg_source", side_effect=lambda url: FakeSource(url)
         )
+        # Download-first playback: fake the download as identity so
+        # the source receives the URL as its (fake) local path.
+        download = mock.patch.object(
+            bot, "download_ayah_audio",
+            new=mock.AsyncMock(side_effect=lambda url: url),
+        )
         fetch.start()
         source.start()
+        download.start()
         self.addCleanup(fetch.stop)
         self.addCleanup(source.stop)
+        self.addCleanup(download.stop)
         return channel, guild, member, text
 
     async def _advance(self, vc):
@@ -743,7 +752,7 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
     def test_requirements_has_davey(self):
         req = open(os.path.join(os.path.dirname(__file__), "..",
                                 "requirements.txt")).read()
-        self.assertIn("davey==", req)
+        self.assertIn("davey>=0.1.6,<0.2", req)
         import davey  # noqa: F401
 
     def test_health_voice_plain(self):
@@ -765,6 +774,54 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         self.assertIn("leave", names)
         self.assertIn("pause", names)
         self.assertIn("now", names)
+
+
+class TestVoiceSilenceRegression(unittest.TestCase):
+    """2026-12-31 live bug: green speaking ring, no audio. Root
+    cause was davey 0.2.x vs discord.py 2.7.1 (DAVE session never
+    ready, frames unencrypted, clients drop them). These tests
+    pin the guard rails."""
+
+    def test_davey_02_reports_not_ready(self):
+        fake = SimpleNamespace(__version__="0.2.3")
+        with mock.patch.dict(sys.modules, {"davey": fake}):
+            self.assertTrue(bot._davey_status().startswith("no"))
+
+    def test_davey_01_reports_ready(self):
+        fake = SimpleNamespace(__version__="0.1.7")
+        with mock.patch.dict(sys.modules, {"davey": fake}):
+            self.assertTrue(bot._davey_status().startswith("yes"))
+
+    def test_requirements_pin_davey_below_02(self):
+        req = pathlib.Path(__file__).parent.parent.joinpath(
+            "requirements.txt").read_text()
+        self.assertIn("davey>=0.1.6,<0.2", req)
+
+    def test_mp3_magic_validation(self):
+        self.assertTrue(bot._looks_like_mp3(b"ID3" + b"\x00" * 100))
+        self.assertTrue(bot._looks_like_mp3(b"\xff\xfb" + b"\x00" * 100))
+        self.assertFalse(bot._looks_like_mp3(b"<html>not audio</html>"))
+
+    def test_download_rejects_non_mp3(self):
+        class Resp:
+            status = 200
+            def read(self, n=-1):
+                return b"<html>error page</html>" * 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        with mock.patch("urllib.request.urlopen", return_value=Resp()):
+            path, size = bot._download_audio_sync("https://example.com/x.mp3")
+        self.assertIsNone(path)
+        self.assertEqual(size, 0)
+
+    @unittest.skipUnless(bot.voice_ffmpeg_ready(), "needs ffmpeg")
+    def test_pipeline_produces_non_silent_frames(self):
+        # The exact source class used for recitation, fed a
+        # generated tone: frames must be non-silent and opus
+        # encoding must produce real packets.
+        self.assertTrue(bot.voice_self_check())
 
 
 if __name__ == "__main__":

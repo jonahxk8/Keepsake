@@ -1001,6 +1001,12 @@ code — only surah names and verse counts, as metadata.
 
 ## Changelog
 
+- **v10.4.2** — voice silence fix: davey pinned below 0.2
+  (0.2's DAVE key-transition change vs discord.py 2.7.1 meant
+  frames went out unencrypted — speaking ring, no sound);
+  ayah audio is downloaded and validated before playing, the
+  bot waits for the DAVE session before the first ayah, and a
+  startup self-check proves the audio pipeline makes sound.
 - **v10.4.1** — Yasser Al-Dosari added as a reciter
   (`/quran reciter dosari`). He is not on Quran.com, so his
   verse audio comes from everyayah.com; works for VC recitation,

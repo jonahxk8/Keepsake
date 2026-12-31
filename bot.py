@@ -55,14 +55,18 @@ import asyncio
 import ctypes.util
 import io
 import json
+import math
 import os
 import shutil
+import struct
 import sys
+import tempfile
 import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import wave
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -1549,12 +1553,22 @@ async def adhan_loop() -> None:
 
 
 def _davey_status() -> str:
-    """'yes' when davey imports (Discord's DAVE voice encryption
-    needs it — without it channel.connect() raises RuntimeError),
-    or 'no (<why>)' for the server log."""
+    """'yes (<version>)' when davey imports at a version discord.py
+    can actually encrypt with. davey 0.2 changed its DAVE
+    key-transition API; discord.py 2.7.1 never calls the new
+    transition methods, so the session never becomes ready, opus
+    goes out unencrypted, clients reject it — green speaking
+    ring, total silence (live, 2026-12-31). 0.2+ therefore
+    reports 'no' here so voice refuses plainly instead of
+    playing silence. Without davey at all, connect() raises."""
     try:
-        import davey  # noqa: F401
-        return "yes"
+        import davey
+        version = str(getattr(davey, "__version__", "") or "")
+        parts = version.split(".")
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit() \
+                and (int(parts[0]), int(parts[1])) >= (0, 2):
+            return f"no (davey {version} too new for discord.py)"
+        return f"yes ({version})" if version else "yes"
     except Exception as exc:
         reason = " ".join(str(exc).split())
         return f"no ({reason[:120]})" if reason else "no"
@@ -1585,8 +1599,9 @@ def log_voice_readiness() -> None:
         opus = "yes" if discord.opus.is_loaded() else "no"
         nacl = _nacl_status()
         davey = _davey_status()
+        check = "yes" if voice_self_check() else "no"
         print(f"Voice ready: ffmpeg={ffmpeg} opus={opus} "
-              f"nacl={nacl} davey={davey}")
+              f"nacl={nacl} davey={davey} selfcheck={check}")
     except Exception:
         pass
 
@@ -6679,19 +6694,147 @@ def ffmpeg_executable() -> str | None:
 def voice_ready() -> bool:
     """All voice pieces present: ffmpeg, opus, PyNaCl, davey."""
     return bool(ffmpeg_executable()) and voice_ensure_opus() is None \
-        and _nacl_status() == "yes" and _davey_status() == "yes"
+        and _nacl_status() == "yes" and _davey_status().startswith("yes")
 
 
-def make_ffmpeg_source(url: str) -> discord.FFmpegPCMAudio:
-    """One ayah's audio as a source discord.py can play. A tiny
-    function so tests can swap it for a fake without spawning
-    ffmpeg."""
+def make_ffmpeg_source(path: str) -> discord.FFmpegPCMAudio:
+    """One ayah's downloaded audio file as a source discord.py can
+    play. Local file on purpose: streaming a short remote mp3
+    through ffmpeg's reconnect options is one more way to get
+    silence, and a downloaded file can be validated before it
+    plays. A tiny function so tests can swap it for a fake."""
     return discord.FFmpegPCMAudio(
-        url,
+        path,
         executable=ffmpeg_executable() or "ffmpeg",
-        before_options="-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
         options="-vn",
     )
+
+
+def _looks_like_mp3(data: bytes) -> bool:
+    return data[:3] == b"ID3" or (
+        len(data) > 2 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0)
+
+
+def _download_audio_sync(url: str) -> tuple[str | None, int]:
+    """Download one ayah mp3 to a temp file. Returns (path, bytes)
+    or (None, 0). Validates HTTP 200, non-trivial size and mp3
+    magic — an error page must never reach the player."""
+    host = urllib.parse.urlparse(url).netloc
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "Keepsake/10.4 (+discord bot)"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            if resp.status != 200:
+                logger.error("Voice: audio %s HTTP %s", host, resp.status)
+                return None, 0
+            data = resp.read(16 * 1024 * 1024)
+    except Exception:
+        logger.exception("Voice: audio download failed from %s", host)
+        return None, 0
+    if len(data) < 1024 or not _looks_like_mp3(data):
+        logger.error("Voice: audio from %s rejected (%d bytes, mp3=%s)",
+                     host, len(data), _looks_like_mp3(data))
+        return None, 0
+    fd, path = tempfile.mkstemp(prefix="keepsake-ayah-", suffix=".mp3")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+    except Exception:
+        logger.exception("Voice: could not write ayah temp file")
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return None, 0
+    logger.info("Voice: ayah audio %s %d bytes", host, len(data))
+    return path, len(data)
+
+
+async def download_ayah_audio(url: str) -> str | None:
+    path, _size = await asyncio.to_thread(_download_audio_sync, url)
+    return path
+
+
+def _cleanup_temp(path) -> None:
+    if path:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+_voice_self_check: bool | None = None
+
+
+def voice_self_check() -> bool:
+    """Prove the local pipeline makes real sound: generate a 1s
+    tone, decode it through the same FFmpegPCMAudio source used
+    for recitation, and opus-encode the frames. Cached; logged.
+    This catches a broken ffmpeg/opus on the host at startup
+    instead of as silence in a channel."""
+    global _voice_self_check
+    if _voice_self_check is not None:
+        return _voice_self_check
+    ok = False
+    path = None
+    try:
+        if not ffmpeg_executable() or voice_ensure_opus() is not None:
+            raise RuntimeError("ffmpeg/opus not ready")
+        fd, path = tempfile.mkstemp(prefix="keepsake-tone-", suffix=".wav")
+        os.close(fd)
+        with wave.open(path, "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(48000)
+            frames = b"".join(
+                struct.pack("<hh", int(8000 * math.sin(2 * math.pi * 440 * i / 48000)),
+                            int(8000 * math.sin(2 * math.pi * 440 * i / 48000)))
+                for i in range(48000))
+            wf.writeframes(frames)
+        source = make_ffmpeg_source(path)
+        encoder = discord.opus.Encoder()
+        total = 0.0
+        count = 0
+        packets = 0
+        while True:
+            chunk = source.read()
+            if not chunk:
+                break
+            samples = struct.unpack(f"<{len(chunk) // 2}h", chunk)
+            total += sum(x * x for x in samples)
+            count += len(samples)
+            if len(encoder.encode(chunk, 960)) > 10:
+                packets += 1
+        source.cleanup()
+        rms = math.sqrt(total / count) if count else 0
+        ok = count > 40000 and rms > 500 and packets > 20
+        logger.info("Voice self-check: frames=%d rms=%.0f opus_packets=%d ok=%s",
+                    count // 1920, rms, packets, ok)
+    except Exception:
+        logger.exception("Voice self-check failed")
+        ok = False
+    finally:
+        _cleanup_temp(path)
+    _voice_self_check = ok
+    return ok
+
+
+async def _wait_dave_ready(vc, timeout: float = 5.0) -> bool:
+    """Wait until the DAVE session can encrypt. Frames sent before
+    the MLS handshake completes go out unencrypted and clients
+    drop them. Unknown shape (tests/fakes) counts as ready."""
+    conn = getattr(vc, "_connection", None)
+    session = getattr(conn, "dave_session", None) if conn else None
+    if session is None or not hasattr(session, "ready"):
+        return True
+    waited = 0.0
+    while not session.ready and waited < timeout:
+        await asyncio.sleep(0.1)
+        waited += 0.1
+    if not session.ready:
+        logger.error("Voice: DAVE session not ready after %.1fs — "
+                     "audio would be unencrypted and dropped", timeout)
+    return bool(session.ready)
 
 
 def voice_ffmpeg_ready() -> bool:
@@ -6860,14 +7003,38 @@ async def _voice_play_next(guild_id: int) -> None:
                 pass
         _schedule_voice_idle_leave(guild_id, VOICE_IDLE_LEAVE_SECONDS)
         return
+    if not session.get("dave_checked"):
+        session["dave_checked"] = True
+        if not await _wait_dave_ready(vc):
+            channel = session.get("text_channel")
+            if channel is not None:
+                try:
+                    await channel.send(embed=message_embed(
+                        "voice isn't ready right now — leave and rejoin, "
+                        "then run /quran recite again."))
+                except Exception:
+                    pass
+            voice_sessions.pop(guild_id, None)
+            return
     key, url = queue.pop(0)
     session["current"] = key
-    try:
-        source = make_ffmpeg_source(url)
-    except Exception:
-        # A broken source must not stall the recitation — skip
-        # that ayah and try the next one.
+    # Download and validate first: a silent stream must become a
+    # skipped ayah with a log line, never a speaking ring with
+    # no sound.
+    path = await download_ayah_audio(url)
+    if path is None:
         session["skipped"] = session.get("skipped", 0) + 1
+        session["current"] = None
+        await _voice_play_next(guild_id)
+        return
+    _cleanup_temp(session.get("temp_path"))
+    session["temp_path"] = path
+    try:
+        source = make_ffmpeg_source(path)
+    except Exception:
+        logger.exception("Voice: source failed for %s", key)
+        session["skipped"] = session.get("skipped", 0) + 1
+        session["current"] = None
         await _voice_play_next(guild_id)
         return
     generation = session.get("gen", "")
@@ -6876,6 +7043,7 @@ async def _voice_play_next(guild_id: int) -> None:
     except Exception:
         # Playing itself failed (bad source, client gone) — skip
         # that ayah and try the next one, same as a bad source.
+        logger.exception("Voice: vc.play failed for %s", key)
         session["skipped"] = session.get("skipped", 0) + 1
         await _voice_play_next(guild_id)
         return
@@ -6891,6 +7059,7 @@ def voice_stop(guild_id: int) -> bool:
     session["stopped"] = True
     session["queue"] = []
     session["current"] = None
+    _cleanup_temp(session.pop("temp_path", None))
     vc = session.get("voice_client")
     if vc is not None and (vc.is_playing()
                            or (hasattr(vc, "is_paused") and vc.is_paused())):
@@ -8711,7 +8880,7 @@ async def remind_prefix(ctx: commands.Context, *args: str):
 
 def health_text(guild=None) -> str:
     backups = backup_mod.list_backups(DATA_DIR)
-    voice = {"status": "ready" if voice_ready() else "not ready"}
+    voice = {"status": "ready" if voice_ready() and voice_self_check() else "not ready"}
     tasks_status = {
         "adhan": adhan_loop.is_running(),
         "backup": backup_loop.is_running(),
