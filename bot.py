@@ -2129,11 +2129,14 @@ async def backup_slash(interaction: discord.Interaction, action: str = "counts",
                        name: str | None = None, confirm: bool = False):
     if (action or "counts").strip().lower() != "counts":
         async def _send(embed=None, view=None, files=None):
+            # Unlike ctx.send, interaction sends reject view=None.
+            extra = {} if view is None else {"view": view}
             if interaction.response.is_done():
-                await interaction.followup.send(embed=embed, view=view, files=files or [])
+                await interaction.followup.send(
+                    embed=embed, files=files or [], **extra)
             else:
                 await interaction.response.send_message(
-                    embed=embed, view=view, files=files or [], ephemeral=True)
+                    embed=embed, files=files or [], ephemeral=True, **extra)
         await handle_backup_action(_send, interaction.user, interaction.guild,
                                    action, name, confirm)
         return
@@ -6815,7 +6818,8 @@ async def search_slash(interaction: discord.Interaction, query: str):
         return
     await interaction.response.defer()
     embed, view = await do_search(query[:200], interaction.user.id)
-    await interaction.followup.send(embed=embed, view=view)
+    # followup.send rejects view=None (an empty result has no pager).
+    await interaction.followup.send(embed=embed, **({} if view is None else {"view": view}))
 
 
 @bot.command(name="search")
