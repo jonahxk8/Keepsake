@@ -38,9 +38,16 @@ Keepsake is not claimed flawless.
   integrity ok; API failure injection (429→500→200) recovered.
   Bottleneck found and fixed during this work: per-record fuzzy
   matching (p95 was 3.9s before the fix).
-- [ ] **partial** — Some list commands still load a whole store
-  to show one page (JSON-mirror design). Fine at private scale;
-  the records table is the path to paged queries at large scale.
+- [x] **done (v10.2)** — List/search surfaces (vault, home, pets)
+  read one page via SQL `LIMIT/OFFSET` + `COUNT`; stats and
+  timeline use SQL aggregates. JSON mirror remains the rollback
+  path; output format unchanged. Measured: 100 paged lists at
+  10k records p95 4.6ms; stats aggregate 8.2ms.
+- [x] **done (v10.2)** — Local TF-IDF vector similarity blended
+  into unified search (stdlib only, no model download, not AI
+  embeddings), explainable “similar words” reasons, sealed
+  bodies never indexed. Search p95 151ms at 10k records with
+  vectors on (target <250ms).
 
 ## Observability / admin
 - [x] **done** — Metrics registry: uptime, command usage/failures,
@@ -50,17 +57,23 @@ Keepsake is not claimed flawless.
 - [x] **done** — Structured logs with correlation refs; redaction
   filter for tokens and signed CDN URLs; private bodies are never
   logged.
-- [ ] **partial** — No external metrics export (Prometheus etc.);
-  in-process only, resets on restart.
+- [x] **done (v10.2)** — Hourly rotated metrics snapshots under
+  `DATA_DIR/metrics/` (bounded, JSON, no private data) plus
+  owner-only `/health export` attachment.
+- [ ] **not started** — External Prometheus endpoint: would need
+  a web process, which Keepsake deliberately does not run.
 
 ## UX / onboarding
 - [x] **done** — `/setup` creates channels (owner-only now);
   `/help` paged categories cover every command exactly once
   (test-enforced); consistent error shape: what happened, whether
   anything was saved, next step, ref id.
-- [ ] **partial** — No guided multi-step onboarding wizard;
-  setup + help + README walkthrough are the onboarding path.
-  Authorizing the second member is via `KEEPSAKE_USER_IDS`.
+- [x] **done (v10.2)** — Guided `/onboard` wizard: privacy,
+  channel status, authorizing the second member
+  (`KEEPSAKE_USER_IDS` explained, auth mode shown, no ids
+  exposed), first photo/search/backup steps, persisted
+  per-user progress (resumes after restart), duplicate-click
+  guards, authorized-only.
 
 ## Data protection
 - [x] **done** — Full backup (all stores + DB snapshot, manifest
@@ -78,7 +91,7 @@ Keepsake is not claimed flawless.
 
 ## Release engineering
 - [x] **done** — Pinned deps (`discord.py==2.7.1`,
-  `PyNaCl==1.5.0`), Python 3.12 consistent across
+  `PyNaCl==1.5.0`, `cryptography==44.0.3`), Python 3.12 consistent across
   `.python-version` / `runtime.txt` / nixpacks.
 - [x] **done** — Env validation at startup with clear log lines;
   missing `DISCORD_TOKEN` exits with instructions, not a mystery
@@ -92,12 +105,36 @@ Keepsake is not claimed flawless.
   builder, no PORT/web server, all state under `DATA_DIR`
   (volume). Zero required new setup beyond v9.2's.
 
+## v10.2 additions
+- [x] **done** — Custom reminders: timezone-aware parsing (IANA,
+  abbreviations, offsets), daily/weekly repeats, self/both,
+  persisted, restart recovery, exactly-once firing (state saved
+  before send), authorized-only, rate-limited, fake-clock tests.
+- [x] **done** — Optional encryption at rest for sealed
+  letters/duas: Fernet (pinned `cryptography==44.0.3`; stdlib
+  has no sound AEAD), key from `KEEPSAKE_ENCRYPTION_KEY` only,
+  encrypted in DB + JSON mirror + records projection,
+  backup-first verified idempotent migration, tamper/wrong-key/
+  unset-key tested. Unset key = access-controlled plaintext with
+  log + health warning. Wrong key blocks sealed features only
+  and never overwrites ciphertext. Lose the key, lose the
+  letters — documented in README.
+- [x] **done** — Channel routing by persisted ID from `/setup`
+  (backfilled by name once); renames no longer break indexing.
+- [x] **done** — Suite: 452 tests. Load test (mocked, 10k
+  records): search p50 118.6ms / p95 151.0ms / p99 224.3ms,
+  paged list p95 4.6ms, 200 concurrent-writer saves 0 errors.
+
 ## Remaining limitations (honest list)
 1. SQLite single-writer; one process owns the data directory.
-2. Sharding untested live; multi-instance needs Postgres.
-3. Search is lexical + fuzzy + structured NL parsing — no
-   semantic embeddings, no AI (by design; optional later behind
-   the same interface).
-4. Sealed content is access-controlled, not encrypted at rest.
-5. Channel routing by name; renames break auto-indexing.
-6. Metrics are in-process only.
+2. Sharding untested live; multi-instance needs Postgres +
+   shared cache + distributed locks.
+3. Vector search is local TF-IDF similarity, not AI semantic
+   embeddings (by design; no paid API, no model download).
+4. Encryption is opt-in via env key; key management is the
+   owner's responsibility and loss is unrecoverable.
+5. No external metrics server (snapshot files only).
+6. CI workflow file held locally (GitHub App lacks Workflows
+   permission); everything else ships.
+7. Live Discord behaviour is not verified from the build
+   environment — smoke checklist in the release report.

@@ -3086,6 +3086,9 @@ HELP_CATEGORIES = [
             ("outfit today", "see today's pair, one photo from each of you"),
             ("outfit list", "see past outfit days"),
             ("game-pot", "draw a random game for two, both of you have to do it"),
+            ("remind add", "set a reminder, once or repeating"),
+            ("remind list", "your reminders"),
+            ("remind cancel", "cancel a reminder by its id"),
         ],
     },
     {
@@ -3166,6 +3169,7 @@ HELP_CATEGORIES = [
         "title": "Keepsake — Setup & help",
         "entries": [
             ("setup", "create the memory channels"),
+            ("onboard", "guided tour of Keepsake"),
             ("health", "check the bot, database and backups"),
             ("forget", "delete one person's saved entries (owner only)"),
             ("help", "this help, category by category"),
@@ -3329,7 +3333,7 @@ HELP_PREV_CUSTOM_ID = "keepsake_help_prev"
 HELP_NEXT_CUSTOM_ID = "keepsake_help_next"
 HELP_JUMP_CUSTOM_ID = "keepsake_help_jump"
 HELP_BUTTON_IDS = (HELP_PREV_CUSTOM_ID, HELP_NEXT_CUSTOM_ID, HELP_JUMP_CUSTOM_ID)
-RECOGNISED_BUTTON_PREFIXES = ("keepsake_open:", "keepsake_dua_open:", "keepsake_search_prev", "keepsake_search_next", "keepsake_restore_confirm:", "keepsake_restore_cancel")
+RECOGNISED_BUTTON_PREFIXES = ("keepsake_open:", "keepsake_dua_open:", "keepsake_search_prev", "keepsake_search_next", "keepsake_restore_confirm:", "keepsake_restore_cancel", "keepsake_onboard_back", "keepsake_onboard_next", "keepsake_onboard_restart")
 
 
 def is_recognised_button_custom_id(custom_id: str | None) -> bool:

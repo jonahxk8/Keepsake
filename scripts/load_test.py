@@ -96,6 +96,22 @@ async def main_async(args) -> int:
               f"p50={pct(latencies, 50):.1f}ms p95={pct(latencies, 95):.1f}ms "
               f"p99={pct(latencies, 99):.1f}ms")
 
+        # Paged queries (v10.2): one page via LIMIT/OFFSET + COUNT,
+        # and SQL stats aggregates — no whole-store loads.
+        page_latencies = []
+        for i in range(100):
+            t0 = time.monotonic()
+            rows, total = store.records_page(
+                kinds=["memory"], month="2026-12", limit=10, offset=(i % 5) * 10)
+            assert total > 0 and len(rows) <= 10
+            page_latencies.append((time.monotonic() - t0) * 1000)
+        t0 = time.monotonic()
+        agg = store.stats_aggregate(111)
+        stats_ms = (time.monotonic() - t0) * 1000
+        print(f"paged list: 100 pages p50={pct(page_latencies, 50):.1f}ms "
+              f"p95={pct(page_latencies, 95):.1f}ms; stats aggregate "
+              f"{stats_ms:.1f}ms over {agg['total']} records")
+
         write_errors = 0
         def one_write(n):
             for i in range(10):
@@ -129,7 +145,8 @@ async def main_async(args) -> int:
         print(f"api failure injection: recovered={payload == {'ok': True}} "
               f"after {calls['n']} attempts")
         store.close()
-        ok = errors == 0 and write_errors == 0 and pct(latencies, 95) < 250
+        ok = (errors == 0 and write_errors == 0 and pct(latencies, 95) < 250
+              and pct(page_latencies, 95) < 50)
         print("RESULT:", "PASS" if ok else "CHECK TARGETS")
         return 0 if ok else 1
 

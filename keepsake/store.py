@@ -38,6 +38,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import crypto as crypto_mod
 from . import records as records_mod
 
 log = logging.getLogger("keepsake.store")
@@ -117,7 +118,11 @@ def atomic_write_json(path: Path, data: dict) -> None:
 
 
 class Store:
-    def __init__(self, data_dir: Path, enabled: bool = True):
+    def __init__(self, data_dir: Path, enabled: bool = True, crypto=None):
+        # Sealed-content encryption at rest (letters/duas). The
+        # JSON mirror and DB hold ciphertext; load() decrypts.
+        self.crypto = crypto or crypto_mod.SealedCrypto(None)
+        self.sealed_error: str | None = None
         self.data_dir = Path(data_dir)
         self.db_path = self.data_dir / "keepsake.db"
         self.lock = threading.RLock()
@@ -246,10 +251,14 @@ class Store:
                 report.update(action="corrupt", note="JSON root is not an object; left untouched")
                 self._log_migration(report, digest)
                 return report
+            persisted = data
+            if self.crypto.enabled:
+                persisted, _changed = crypto_mod.transform_sealed(
+                    name, data, self.crypto, "encrypt")
             try:
                 with self._conn:
-                    imported, duplicates, invalid = self._replace_records(name, data)
-                    self._upsert_kv(name, data, digest)
+                    imported, duplicates, invalid = self._replace_records(name, persisted)
+                    self._upsert_kv(name, persisted, digest)
                 report.update(action="imported", imported=imported,
                               duplicates=duplicates, invalid=invalid,
                               note="original JSON untouched")
@@ -292,16 +301,17 @@ class Store:
                     log.error("Store %s JSON is corrupt (%s); serving DB mirror, "
                               "file left untouched for recovery", name, exc)
                     mirrored = self._kv_get(name)
-                    return mirrored if mirrored is not None else default
+                    return (self._decrypt_sealed(name, mirrored)
+                            if mirrored is not None else default)
                 if self.db_ok:
                     row = self._conn.execute(
                         "SELECT source_hash FROM kv_store WHERE name = ?",
                         (name,)).fetchone()
                     if row is None or row["source_hash"] != digest:
                         self.import_json_file(name, path)
-                return data
+                return self._decrypt_sealed(name, data)
             mirrored = self._kv_get(name)
-            return mirrored if mirrored is not None else default
+            return self._decrypt_sealed(name, mirrored) if mirrored is not None else default
 
     def _kv_get(self, name: str) -> dict | None:
         if not self.db_ok:
@@ -316,18 +326,46 @@ class Store:
         except ValueError:
             return None
 
+    def _decrypt_sealed(self, name: str, data: dict) -> dict:
+        try:
+            decrypted, _changed = crypto_mod.transform_sealed(
+                name, data, self.crypto, "decrypt")
+            return decrypted
+        except crypto_mod.SealedDecryptError as exc:
+            # Never hand ciphertext to feature code as if it were
+            # text, and never let a later save overwrite it: blank
+            # the bodies in memory, flag the store, save() refuses.
+            self.sealed_error = str(exc)
+            log.error("Sealed store %s unreadable: %s", name, exc)
+            import copy as _copy
+            out = _copy.deepcopy(data)
+            list_key, field = crypto_mod.SEALED_FIELDS.get(name, (None, None))
+            for item in out.get(list_key) or []:
+                if isinstance(item, dict) and crypto_mod.is_encrypted(item.get(field)):
+                    item[field] = ""
+                    item["_sealed_unreadable"] = True
+            return out
+
     def save(self, name: str, path: Path, data: dict) -> None:
         """Dual-write: atomic JSON mirror first (rollback-safe), then
         the DB transaction. A DB failure is logged loudly; the JSON
         hash change makes the next load/startup re-import it."""
         with self.lock:
-            atomic_write_json(path, data)
+            if name in crypto_mod.SEALED_FIELDS and self.sealed_error:
+                raise RuntimeError(
+                    f"refusing to save {name}: sealed content is "
+                    f"unreadable ({self.sealed_error}); ciphertext preserved")
+            persisted = data
+            if self.crypto.enabled:
+                persisted, _changed = crypto_mod.transform_sealed(
+                    name, data, self.crypto, "encrypt")
+            atomic_write_json(path, persisted)
             if not self.db_ok:
                 return
             try:
                 with self._conn:
-                    self._replace_records(name, data)
-                    self._upsert_kv(name, data, file_hash(path))
+                    self._replace_records(name, persisted)
+                    self._upsert_kv(name, persisted, file_hash(path))
             except sqlite3.Error as exc:
                 log.error("DB write for %s failed (%s); JSON mirror is current "
                           "and will re-import on next load", name, exc)
@@ -350,6 +388,13 @@ class Store:
                     record[col] = json.loads(record.get(col) or ("[]" if col == "allowed_ids" else "{}"))
                 except ValueError:
                     record[col] = [] if col == "allowed_ids" else {}
+            if crypto_mod.is_encrypted(record.get("private_text")):
+                try:
+                    record["private_text"] = self.crypto.decrypt_text(
+                        record["private_text"])
+                except crypto_mod.SealedDecryptError:
+                    record["private_text"] = ""
+                    self.sealed_error = self.sealed_error or "wrong encryption key"
             # Precompute search haystack once per cache fill.
             record["_haystack"] = (record.get("search_text") or "").lower()
             out.append(record)
@@ -377,6 +422,103 @@ class Store:
             if record.get("message_id") == int(message_id):
                 return record
         return None
+
+    # ------------------------------------------------------------ paged queries
+    def _record_row(self, row) -> dict:
+        record = dict(row)
+        for col in ("allowed_ids", "payload"):
+            try:
+                record[col] = json.loads(record.get(col) or ("[]" if col == "allowed_ids" else "{}"))
+            except ValueError:
+                record[col] = [] if col == "allowed_ids" else {}
+        if crypto_mod.is_encrypted(record.get("private_text")):
+            try:
+                record["private_text"] = self.crypto.decrypt_text(record["private_text"])
+            except crypto_mod.SealedDecryptError:
+                record["private_text"] = ""
+        record["_haystack"] = (record.get("search_text") or "").lower()
+        return record
+
+    def records_page(self, *, kinds=None, month=None, query=None,
+                     limit: int = 10, offset: int = 0,
+                     newest_first: bool = True) -> tuple[list[dict], int]:
+        """One page of records via LIMIT/OFFSET + COUNT — list and
+        search surfaces never load a whole store for one page."""
+        if not self.db_ok:
+            return [], 0
+        where, params = [], []
+        if kinds:
+            where.append(f"kind IN ({', '.join('?' * len(kinds))})")
+            params += list(kinds)
+        if month:
+            where.append("month = ?")
+            params.append(month)
+        if query:
+            where.append("(LOWER(search_text) LIKE ? OR CAST(message_id AS TEXT) = ?)")
+            params += [f"%{query.lower()}%", query.strip()]
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        order = "DESC" if newest_first else "ASC"
+        with self.lock:
+            total = self._conn.execute(
+                f"SELECT COUNT(*) AS n FROM records{clause}", params).fetchone()["n"]
+            rows = self._conn.execute(
+                f"SELECT * FROM records{clause} "
+                f"ORDER BY created_at {order}, id {order} LIMIT ? OFFSET ?",
+                params + [int(limit), int(offset)]).fetchall()
+        return [self._record_row(r) for r in rows], int(total)
+
+    def latest_month(self, kind: str) -> str | None:
+        if not self.db_ok:
+            return None
+        with self.lock:
+            row = self._conn.execute(
+                "SELECT MAX(month) AS m FROM records WHERE kind = ? AND month != ''",
+                (kind,)).fetchone()
+        return row["m"] if row and row["m"] else None
+
+    def stats_aggregate(self, requester_id=None) -> dict | None:
+        """Kind/author/date aggregates in SQL (sealed duas hidden
+        from non-recipients, matching records.stats_text rules)."""
+        if not self.db_ok:
+            return None
+        with self.lock:
+            kinds = self._conn.execute(
+                "SELECT kind, COUNT(*) AS n FROM records GROUP BY kind").fetchall()
+            authors = self._conn.execute(
+                "SELECT author_name, COUNT(*) AS n FROM records "
+                "WHERE author_name != '' GROUP BY author_name").fetchall()
+            dates = self._conn.execute(
+                "SELECT MIN(date) AS first, MAX(date) AS latest, COUNT(*) AS total "
+                "FROM records WHERE date != ''").fetchone()
+            total = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM records").fetchone()["n"]
+        return {
+            "total": int(total),
+            "kinds": [(r["kind"], r["n"]) for r in kinds],
+            "authors": [(r["author_name"], r["n"]) for r in authors],
+            "first": dates["first"], "latest": dates["latest"],
+        }
+
+    def timeline_months(self, limit_months: int = 12) -> list[dict]:
+        if not self.db_ok:
+            return []
+        with self.lock:
+            months = self._conn.execute(
+                "SELECT month, COUNT(*) AS n FROM records WHERE month != '' "
+                "GROUP BY month ORDER BY month DESC LIMIT ?",
+                (int(limit_months),)).fetchall()
+            out = []
+            for row in months:
+                kind_rows = self._conn.execute(
+                    "SELECT kind, COUNT(*) AS n FROM records WHERE month = ? "
+                    "GROUP BY kind ORDER BY n DESC", (row["month"],)).fetchall()
+                sample = self._conn.execute(
+                    "SELECT date, title FROM records WHERE month = ? "
+                    "ORDER BY created_at ASC LIMIT 3", (row["month"],)).fetchall()
+                out.append({"month": row["month"], "count": row["n"],
+                            "kinds": [(r["kind"], r["n"]) for r in kind_rows],
+                            "sample": [(r["date"], r["title"]) for r in sample]})
+        return out
 
     # ------------------------------------------------------------ tags / links
     def add_tag(self, dedupe_key: str, tag: str, created_by=None) -> bool:

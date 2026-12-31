@@ -448,7 +448,26 @@ takes a safety snapshot of current data first. Owner only.
 
 **30. Health (v10)**
 `/health` (owner only): Discord, database, storage, auth mode,
-background tasks, voice deps, backups, metrics.
+background tasks, voice deps, backups, metrics, encryption status.
+`/health export:true` also attaches the latest metrics snapshot
+file (snapshots are written hourly under `DATA_DIR/metrics/`,
+rotated, no private data). There is no Prometheus server — that
+would need a web process Keepsake deliberately does not run.
+
+**31. Guided onboarding (v10.2)**
+`/onboard` (or `,onboard`): a button tour — what Keepsake is,
+privacy, channel status, authorizing the second member, first
+photo, search, backups. Progress is saved per person, so it
+resumes where you left off, even after a restart.
+
+**32. Reminders (v10.2)**
+`/remind add <text> <when> [repeat] [who] [timezone]` — `in 2h`,
+`tomorrow 9am`, `19:30 PST`, `2026-01-01 09:00
+America/Los_Angeles`; repeat daily/weekly; for you or both of
+you. `/remind list`, `/remind cancel <id>`. Prefix:
+`,remind add in 2h | call mum` (add `daily`/`weekly`/`both`
+before the `|`), `,remind tz America/Los_Angeles` saves your
+timezone. Reminders survive restarts and never fire twice.
 
 Photo links no longer go stale: Discord's signed photo URLs
 expire, so Keepsake re-fetches the original message for a fresh
@@ -474,6 +493,31 @@ message link — a dead link is never presented as working.
   private-server behaviour, with sensitive actions owner-only.
   All optional variables are listed in `.env.example`; every one
   has a safe default.
+- **Optional encryption at rest (v10.2).** Set
+  `KEEPSAKE_ENCRYPTION_KEY` and sealed letters/duas are encrypted
+  (Fernet, authenticated) in both the database and the JSON
+  mirror; existing sealed bodies are migrated in place on first
+  boot, backup first, verified, idempotent. Generate a key:
+
+  ```
+  python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+  ```
+
+  **Lose the key and the sealed letters are gone forever** — there
+  is no recovery. Save it somewhere safe outside Railway too.
+  Unset = access-controlled plaintext, with a warning in the logs
+  and `/health`. A wrong key blocks sealed features loudly (the
+  rest of Keepsake keeps running) and never overwrites ciphertext.
+- **Channel routing by ID (v10.2).** `/setup` saves channel ids;
+  routing uses them after that, so renaming #memories etc. no
+  longer breaks auto-indexing. Name lookup remains the fallback.
+- **Paged queries + local vector search (v10.2).** List/search
+  surfaces read one page via SQL `LIMIT/OFFSET` + count; stats
+  and timeline use SQL aggregates. Unified search blends FTS5,
+  fuzzy, date/category, and local TF-IDF vector similarity
+  (stdlib only, no model, no network — not AI embeddings);
+  results explain matches, e.g. “similar words: beach, picnic”.
+  Sealed bodies are never in the vector index.
 - **Rollback:** redeploy the previous commit. JSON files are
   current; `keepsake.db` and `backups/` are simply ignored by
   old code. If you later return to v10, changed JSON re-imports
@@ -482,7 +526,7 @@ message link — a dead link is never presented as working.
 First-boot log lines to expect:
 
 ```
-Keepsake v10.0.0 starting (env=production, auth=..., db=sqlite, data=/data)
+Keepsake v10.2.0 starting (env=production, auth=..., db=sqlite, data=/data)
 Migration memories: imported (N records, 0 invalid) original JSON untouched
 Voice ready: ffmpeg=yes opus=yes nacl=yes
 Synced N slash commands
@@ -517,8 +561,10 @@ Errors are short and plain; guards and validation errors are only visible to you
 
 No countdown, no levelling, no
 moderation. (Daily on-this-day is opt-in via
-KEEPSAKE_DAILY_MEMORY_CHANNEL_ID; off by default.) It does not change, delete, or repost your photos.
-It only indexes the photos you post in #memories.
+KEEPSAKE_DAILY_MEMORY_CHANNEL_ID; off by default.) It does not change or delete your photos. It indexes the photos
+you post in #memories; the only re-posting is a camera-roll photo
+you pick in a slash command, which it posts into the right
+channel so the saved record stays durable.
 
 ## Embeds — same style as Wild
 
@@ -748,7 +794,11 @@ keepsake/
 | `/relate <link> <link>` / `,relate <link> <link>` | Link two memories |
 | `/anniversary add <date> <label>` / `,anniversary add <date> <label>` | Save an important date |
 | `/anniversary list` / `,anniversary list` | Important dates |
-| `/health` / `,health` | Bot, database, backups, metrics (owner only) |
+| `/health [export]` / `,health [export]` | Bot, database, backups, metrics (owner only) |
+| `/onboard` / `,onboard` | Guided tour, resumes where you left off |
+| `/remind add <text> <when>` / `,remind add <when> \| <text>` | Set a reminder |
+| `/remind list` / `,remind list` | Your reminders |
+| `/remind cancel <id>` / `,remind cancel <id>` | Cancel a reminder |
 | `/export [month]` / `,export [month]` | Download a month as .txt + .json |
 | `/letter write <text> [photo] [photo link]` / `,letter <text>` | Send a sealed letter |
 | `/letters` / `,letters` | List sealed and opened letters |
@@ -842,7 +892,7 @@ python -m unittest discover -s tests -v
 python scripts/load_test.py   # mocked load test, 10k records
 ```
 
-427 tests. See `docs/OVERHAUL_AUDIT.md` for the v10 audit and
+452 tests. See `docs/OVERHAUL_AUDIT.md` for the v10 audit and
 `docs/PRODUCTION_READINESS.md` for the readiness gate with
 measured load numbers and honest remaining limitations.
 
@@ -882,6 +932,19 @@ code — only surah names and verse counts, as metadata.
 
 
 ## Changelog
+
+- **v10.2.0** — guided `/onboard` wizard (persisted progress);
+  custom reminders (`/remind`, timezone-aware, repeating,
+  restart-safe, exactly-once); optional encryption at rest for
+  sealed letters/duas (`KEEPSAKE_ENCRYPTION_KEY`, Fernet via
+  pinned `cryptography==44.0.3`, backup-first migration, wrong
+  key blocks sealed features only); paged SQL list/search +
+  stats/timeline aggregates; local TF-IDF vector similarity
+  blended into unified search (stdlib, not AI embeddings);
+  hourly rotated metrics snapshots + `/health export`; channel
+  routing by persisted ID (renames safe). New stores:
+  reminders/onboarding/channels. No command renamed or removed;
+  no new required Railway setup.
 
 - **v10.1.0** — camera-roll photo picking on slash commands:
   `/vault add` and `/home add` are new; `/pets add`, `/sunset add`,

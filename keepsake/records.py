@@ -20,6 +20,8 @@ import json
 import re
 from collections import Counter
 
+from .vectors import TfidfIndex
+
 MONTHS = {
     "january": 1, "february": 2, "march": 3, "april": 4, "may": 5,
     "june": 6, "july": 7, "august": 8, "september": 9, "october": 10,
@@ -476,6 +478,18 @@ def search_records(records: list[dict], query: str, *, requester_id=None,
         for term in parsed["terms"]:
             if term not in vocab:
                 close_map[term] = set(difflib.get_close_matches(term, vocab, n=5, cutoff=0.78))
+    # Local TF-IDF vector similarity (stdlib, no model/network),
+    # cached per records list like the vocabulary above.
+    vector_hits: dict = {}
+    if parsed["terms"]:
+        cache_key = (id(records), len(records))
+        cached = _vocab_cache.get("vectors")
+        if cached and cached[0] == cache_key:
+            index = cached[1]
+        else:
+            index = TfidfIndex(records)
+            _vocab_cache["vectors"] = (cache_key, index)
+        vector_hits = index.query(parsed["terms"])
     results = []
     for record in records:
         if not _visible(record, requester_id):
@@ -547,6 +561,13 @@ def search_records(records: list[dict], query: str, *, requester_id=None,
                         score += 4
                         matched_terms += 1
                         reasons.append(f"close to “{sorted(hit)[0]}”")
+        cosine, shared = vector_hits.get(record["dedupe_key"], (0.0, []))
+        if cosine >= 0.15:
+            score += round(cosine * 30, 2)
+            reasons.append(
+                "similar words: " + ", ".join(sorted(shared)[:3]))
+            if matched_terms == 0 and cosine >= 0.35:
+                matched_terms = 1  # strong vocabulary overlap alone counts
         if parsed["terms"] and matched_terms == 0:
             continue
         if fts_keys and record["dedupe_key"] in fts_keys:

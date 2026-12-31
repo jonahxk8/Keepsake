@@ -3,7 +3,10 @@ names, counts, latencies and status flags only."""
 
 from __future__ import annotations
 
+import json
 import os
+from datetime import datetime, timezone
+from pathlib import Path
 import statistics
 import time
 from collections import Counter, defaultdict, deque
@@ -83,3 +86,27 @@ class Metrics:
             f"Memory (RSS): {s['memory_rss_mb']} MB",
         ]
         return "\n".join(lines)
+
+
+    def write_snapshot(self, data_dir, keep: int = 48) -> Path:
+        """Write a bounded, rotated metrics snapshot under
+        DATA_DIR/metrics/ (JSON, no private data) and return its
+        path. External Prometheus would need a web process, which
+        Keepsake deliberately does not run."""
+        folder = Path(data_dir) / "metrics"
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        payload = {"written_at": datetime.now(timezone.utc).isoformat(),
+                   **self.snapshot()}
+        path = folder / f"metrics-{stamp}.json"
+        path.write_text(json.dumps(payload, indent=2, default=str),
+                        encoding="utf-8")
+        (folder / "latest.json").write_text(
+            json.dumps(payload, indent=2, default=str), encoding="utf-8")
+        snapshots = sorted(folder.glob("metrics-*.json"))
+        for old in snapshots[:-keep] if keep > 0 else []:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        return path

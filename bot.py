@@ -74,6 +74,9 @@ from discord.ext import commands, tasks
 import logic
 from keepsake import __version__ as KEEPSAKE_VERSION
 from keepsake import backup as backup_mod
+from keepsake import crypto as crypto_mod
+from keepsake import onboarding as onboarding_mod
+from keepsake import reminders as reminders_mod
 from keepsake import health as health_mod
 from keepsake import records as records_mod
 from keepsake.auth import AuthPolicy, RateLimiter
@@ -135,6 +138,9 @@ QURAN_FILE = DATA_DIR / "quran.json"
 QURAN_CACHE_FILE = DATA_DIR / "quran_cache.json"
 POT_FILE = DATA_DIR / "pot.json"
 ANNIVERSARIES_FILE = DATA_DIR / "anniversaries.json"
+REMINDERS_FILE = DATA_DIR / "reminders.json"
+ONBOARDING_FILE = DATA_DIR / "onboarding.json"
+CHANNELS_FILE = DATA_DIR / "channels.json"
 
 STORE_FILES = {
     "memories": MEMORIES_FILE, "journal": JOURNAL_FILE,
@@ -147,10 +153,22 @@ STORE_FILES = {
     "nikahprep": NIKAH_PREP_FILE, "surah": SURAH_FILE,
     "quran": QURAN_FILE, "quran_cache": QURAN_CACHE_FILE,
     "pot": POT_FILE, "anniversaries": ANNIVERSARIES_FILE,
+    "reminders": REMINDERS_FILE, "onboarding": ONBOARDING_FILE,
+    "channels": CHANNELS_FILE,
 }
 _FILE_TO_STORE = {str(path): name for name, path in STORE_FILES.items()}
 
-STORE = Store(DATA_DIR, enabled=SETTINGS.db_enabled)
+CRYPTO = crypto_mod.SealedCrypto(SETTINGS.encryption_key)
+if CRYPTO.status == "disabled":
+    logger.warning(
+        "Encryption at rest is OFF: sealed letters/duas are access-"
+        "controlled plaintext. Set KEEPSAKE_ENCRYPTION_KEY to encrypt "
+        "them (see README; losing the key loses the letters).")
+elif not CRYPTO.enabled:
+    logger.error("Encryption key problem: %s. Sealed features are "
+                 "blocked until this is fixed; the rest of Keepsake runs.",
+                 CRYPTO.detail)
+STORE = Store(DATA_DIR, enabled=SETTINGS.db_enabled, crypto=CRYPTO)
 if STORE.db_ok:
     for _report in STORE.migrate_all(STORE_FILES):
         if _report["action"] in ("imported", "corrupt", "failed"):
@@ -456,6 +474,37 @@ def save_anniversaries(dates: list) -> None:
     save_json(ANNIVERSARIES_FILE, {"dates": dates})
 
 
+def load_reminders() -> dict:
+    data = load_json(REMINDERS_FILE, reminders_mod.new_state())
+    data.setdefault("reminders", [])
+    data.setdefault("tz", {})
+    return data
+
+
+def save_reminders(state: dict) -> None:
+    save_json(REMINDERS_FILE, state)
+
+
+def load_onboarding() -> dict:
+    data = load_json(ONBOARDING_FILE, onboarding_mod.new_state())
+    data.setdefault("users", {})
+    return data
+
+
+def save_onboarding(state: dict) -> None:
+    save_json(ONBOARDING_FILE, state)
+
+
+def load_channels_store() -> dict:
+    data = load_json(CHANNELS_FILE, {"guilds": {}})
+    data.setdefault("guilds", {})
+    return data
+
+
+def save_channels_store(data: dict) -> None:
+    save_json(CHANNELS_FILE, data)
+
+
 # ---------------------------------------------------------------- setup
 
 def find_channel(guild: discord.Guild, name: str) -> discord.TextChannel | None:
@@ -490,31 +539,76 @@ async def do_setup(guild: discord.Guild) -> dict:
         else:
             channels[key] = await guild.create_text_channel(name, category=category)
             created.append(f"#{name}")
+    try:
+        _persist_channel_ids(
+            guild.id, {key: channel.id for key, channel in channels.items()})
+    except Exception:
+        logger.exception("Could not persist channel ids from setup")
     return {"category": category, "channels": channels, "created": created}
 
 
+# Channel routing by ID: /setup persists channel ids, and routing
+# uses them thereafter so renaming a channel does not break
+# auto-indexing. Name lookup remains the fallback (and backfills
+# the id once) for installs that never re-ran /setup.
+_CHANNEL_ID_CACHE: dict | None = None
+
+
+def _channel_ids() -> dict:
+    global _CHANNEL_ID_CACHE
+    if _CHANNEL_ID_CACHE is None:
+        _CHANNEL_ID_CACHE = load_channels_store().get("guilds") or {}
+    return _CHANNEL_ID_CACHE
+
+
+def _persist_channel_ids(guild_id, mapping: dict) -> None:
+    guilds = _channel_ids()
+    guilds[str(guild_id)] = {k: int(v) for k, v in mapping.items() if v}
+    save_channels_store({"guilds": guilds})
+
+
+def routed_channel(guild, key: str):
+    if guild is None:
+        return None
+    stored = (_channel_ids().get(str(guild.id)) or {}).get(key)
+    if stored:
+        channel = guild.get_channel(int(stored)) if hasattr(guild, "get_channel") else None
+        if channel is not None:
+            return channel
+    channel = find_channel(guild, CHANNEL_NAMES[key])
+    if channel is not None:
+        mapping = dict(_channel_ids().get(str(guild.id)) or {})
+        if mapping.get(key) != channel.id:
+            mapping[key] = channel.id
+            try:
+                _persist_channel_ids(guild.id, mapping)
+            except Exception:
+                logger.exception("Could not persist channel id for %s", key)
+    return channel
+
+
 def memories_channel(guild: discord.Guild) -> discord.TextChannel | None:
-    return find_channel(guild, "memories")
+    return routed_channel(guild, "memories")
 
 
 def letters_channel(guild: discord.Guild) -> discord.TextChannel | None:
-    return find_channel(guild, "letters")
+    return routed_channel(guild, "letters")
 
 
 def love_notes_channel(guild: discord.Guild) -> discord.TextChannel | None:
-    return find_channel(guild, "love-notes")
+    return routed_channel(guild, "lovenotes")
 
 
 def future_home_channel(guild: discord.Guild) -> discord.TextChannel | None:
-    return find_channel(guild, "future-home")
+    return routed_channel(guild, "futurehome")
 
 
 def pets_channel(guild: discord.Guild) -> discord.TextChannel | None:
-    return find_channel(guild, "pets")
+    return routed_channel(guild, "pets")
 
 
 def dua_list_channel(guild: discord.Guild) -> discord.TextChannel | None:
-    return find_channel(guild, "dua-list")
+    return routed_channel(guild, "duas")
 
 
 def human_member_ids(guild: discord.Guild) -> list[int]:
@@ -532,6 +626,67 @@ def is_authorized(user_id) -> bool:
 def is_sensitive_user(user_id, guild=None) -> bool:
     owner_id = guild.owner_id if guild is not None else None
     return AUTH.is_owner(user_id, owner_id)
+
+
+def sealed_available() -> tuple[bool, str]:
+    """(ok, error). Sealed features fail loudly — and only sealed
+    features — when encrypted content cannot be read or a key is
+    configured but unusable. Plaintext mode (no key, no ciphertext)
+    keeps working with the startup/health warning."""
+    if STORE.sealed_error:
+        return False, (
+            "Sealed letters/duas cannot be read right now "
+            f"({STORE.sealed_error}). Nothing was changed. "
+            "Check KEEPSAKE_ENCRYPTION_KEY on Railway.")
+    if SETTINGS.encryption_key and not CRYPTO.enabled:
+        return False, (
+            f"Encryption is misconfigured ({CRYPTO.detail}). "
+            "Sealed features are paused so nothing is written "
+            "unreadably; the rest of Keepsake works.")
+    return True, ""
+
+
+def check_sealed_at_startup() -> None:
+    """Detect wrong/missing key against existing ciphertext, and
+    migrate plaintext sealed bodies to encrypted when a key is set
+    (backup first, verify round-trip, idempotent)."""
+    for name, path in (("letters", LETTERS_FILE), ("duas", DUAS_FILE)):
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        except (ValueError, OSError):
+            continue
+        encrypted, plain = crypto_mod.count_sealed(name, raw)
+        if encrypted:
+            list_key, field = crypto_mod.SEALED_FIELDS[name]
+            for item in raw.get(list_key) or []:
+                value = item.get(field) if isinstance(item, dict) else None
+                if crypto_mod.is_encrypted(value) and not CRYPTO.verify(value):
+                    STORE.sealed_error = (
+                        "encrypted sealed content does not decrypt with "
+                        "the configured KEEPSAKE_ENCRYPTION_KEY")
+                    logger.error(
+                        "Sealed content in %s does not decrypt with the "
+                        "configured key. Sealed features are blocked; "
+                        "ciphertext is preserved untouched.", name)
+                    return
+        if plain and CRYPTO.enabled:
+            try:
+                create_full_backup("pre-encryption")
+                data = load_json(path, {})
+                # Verify every body round-trips before rewriting.
+                encrypted_data, changed = crypto_mod.transform_sealed(
+                    name, data, CRYPTO, "encrypt")
+                back, _ = crypto_mod.transform_sealed(
+                    name, encrypted_data, CRYPTO, "decrypt")
+                if back != data:
+                    raise RuntimeError("encryption round-trip mismatch")
+                save_json(path, data)  # store layer writes ciphertext
+                logger.info("Encrypted %s sealed bodies in %s "
+                            "(backup taken first)", changed, name)
+            except Exception:
+                logger.exception(
+                    "Sealed encryption migration for %s failed; "
+                    "plaintext left untouched", name)
 
 
 def rate_limited(user_id, action: str) -> bool:
@@ -580,6 +735,10 @@ class LetterView(discord.ui.View):
     async def open_letter(self, interaction: discord.Interaction):
         if not is_authorized(interaction.user.id):
             await _deny_interaction(interaction, "This letter is not for you.")
+            return
+        ok, error = sealed_available()
+        if not ok:
+            await _deny_interaction(interaction, error)
             return
         letters = load_letters()
         letter = next((x for x in letters if x.get("id") == self.letter_id), None)
@@ -643,6 +802,10 @@ class DuaView(discord.ui.View):
     async def open_dua(self, interaction: discord.Interaction):
         if not is_authorized(interaction.user.id):
             await _deny_interaction(interaction, "This dua is for the other person.")
+            return
+        ok, error = sealed_available()
+        if not ok:
+            await _deny_interaction(interaction, error)
             return
         duas = load_duas()
         dua = next((x for x in duas if x.get("id") == self.dua_id), None)
@@ -1258,7 +1421,9 @@ class KeepsakeBot(_BotBase):
         asyncio.create_task(adhan_check_once())
         self.tree.interaction_check = _tree_interaction_check
         self.tree.on_error = _tree_on_error
-        for _loop_name in ("backup_loop", "daily_memory_loop", "loop_lag_loop"):
+        check_sealed_at_startup()
+        for _loop_name in ("backup_loop", "daily_memory_loop", "loop_lag_loop",
+                           "reminder_loop", "metrics_loop"):
             _loop = globals().get(_loop_name)
             if _loop is not None and not _loop.is_running():
                 _loop.start()
@@ -1570,6 +1735,65 @@ def vault_list_text(memories: list, month: str | None) -> tuple[str, str]:
     return f"Memory Vault — {month}", description
 
 
+def _record_as_entry(record: dict) -> dict:
+    """Photo entry shape from a records row (same lines as before)."""
+    return {
+        "caption": record.get("body") or "",
+        "author_name": record.get("author_name") or "unknown",
+        "date": record.get("date") or "",
+        "month": record.get("month") or "",
+        "jump_url": record.get("jump_url") or "",
+        "url": record.get("url") or "",
+        "pet_name": (record.get("payload") or {}).get("pet_name"),
+        "created_at": record.get("created_at") or "",
+    }
+
+
+def paged_photo_text(kind: str, *, month=None, query=None):
+    """(lines, total) for one page via SQL LIMIT/OFFSET, or None
+    when the DB is unavailable (caller falls back to JSON)."""
+    if not STORE.db_ok:
+        return None
+    STORE.migrate_all(STORE_FILES)
+    if query and len(query.strip()) == 7 and logic.parse_month_input(query):
+        month, query = logic.parse_month_input(query), None
+    rows, total = STORE.records_page(
+        kinds=[kind], month=month, query=query, limit=PAGE_SIZE)
+    formatter = logic.format_pet_line if kind == "pet" else logic.format_memory_line
+    return [formatter(_record_as_entry(r)) for r in rows], total
+
+
+def vault_list_paged(month: str | None) -> tuple[str, str] | None:
+    if not STORE.db_ok:
+        return None
+    STORE.migrate_all(STORE_FILES)
+    if month is None:
+        month = STORE.latest_month("memory")
+    if month is None:
+        return "Memory Vault", "No photos saved yet. Post a photo in #memories."
+    rows, total = STORE.records_page(kinds=["memory"], month=month, limit=PAGE_SIZE)
+    if not total:
+        return "Memory Vault", f"No photos in {month} yet."
+    description = "\n".join(
+        logic.format_memory_line(_record_as_entry(r)) for r in rows)
+    if total > PAGE_SIZE:
+        description += f"\n\nShowing {PAGE_SIZE} of {total}."
+    return f"Memory Vault — {month}", description
+
+
+def search_text_paged(query: str) -> tuple[str, str] | None:
+    paged = paged_photo_text("memory", query=query)
+    if paged is None:
+        return None
+    lines, total = paged
+    if not total:
+        return "Search", f"Nothing found for '{query}'."
+    description = "\n".join(lines)
+    if total > PAGE_SIZE:
+        description += f"\n\nShowing {PAGE_SIZE} of {total}."
+    return f"Search — {query}", description
+
+
 def search_text(memories: list, query: str) -> tuple[str, str]:
     results = logic.search_memories(memories, query)
     if not results:
@@ -1699,7 +1923,7 @@ async def vault_list_slash(interaction: discord.Interaction, month: str | None =
         await interaction.response.send_message(embed=message_embed("Use a month like 2026-12."), ephemeral=True)
         return
     month = logic.parse_month_input(month) if month else None
-    title, description = vault_list_text(load_memories(), month)
+    title, description = vault_list_paged(month) or vault_list_text(load_memories(), month)
     await interaction.response.send_message(
         embed=keepsake_embed(title, description)
     )
@@ -1708,7 +1932,7 @@ async def vault_list_slash(interaction: discord.Interaction, month: str | None =
 @vault_group.command(name="search", description="Search saved photos by word, name or date")
 @app_commands.describe(query="A word, a name, 2026-12, or 2026-12-02")
 async def vault_search_slash(interaction: discord.Interaction, query: str):
-    title, description = search_text(load_memories(), query)
+    title, description = search_text_paged(query) or search_text(load_memories(), query)
     await interaction.response.send_message(
         embed=keepsake_embed(title, description)
     )
@@ -1902,7 +2126,7 @@ bot.tree.add_command(journal_group)
 @bot.tree.command(name="find", description="Find a saved photo by word, name or date")
 @app_commands.describe(query="A word, a name, 2026-12, or 2026-12-02")
 async def find_slash(interaction: discord.Interaction, query: str):
-    title, description = search_text(load_memories(), query)
+    title, description = search_text_paged(query) or search_text(load_memories(), query)
     await interaction.response.send_message(
         embed=keepsake_embed(title, description)
     )
@@ -2030,6 +2254,10 @@ async def letter_write_slash(
         return
     if len(text.strip()) < 1:
         await interaction.response.send_message(embed=message_embed("Write something first."), ephemeral=True)
+        return
+    ok, error = sealed_available()
+    if not ok:
+        await interaction.response.send_message(embed=message_embed(error), ephemeral=True)
         return
     photo_id = None
     if photo is not None:
@@ -2657,6 +2885,19 @@ home_group = app_commands.Group(name="home", description="Your future-home board
 
 @home_group.command(name="list", description="See your future-home board")
 async def home_list_slash(interaction: discord.Interaction):
+    paged = paged_photo_text("future_home")
+    if paged is not None:
+        lines, total = paged
+        if not total:
+            await interaction.response.send_message(
+                embed=keepsake_embed("Future home", "Nothing on the board yet. Post a photo in #future-home."))
+            return
+        description = "\n".join(lines)
+        if total > PAGE_SIZE:
+            description += f"\n\nShowing {PAGE_SIZE} of {total}."
+        await interaction.response.send_message(
+            embed=keepsake_embed("Future home", description))
+        return
     photos = load_future_home()
     if not photos:
         await interaction.response.send_message(
@@ -2676,6 +2917,19 @@ async def home_list_slash(interaction: discord.Interaction):
 @home_group.command(name="search", description="Search the future-home board")
 @app_commands.describe(query="A word, a name, or a date")
 async def home_search_slash(interaction: discord.Interaction, query: str):
+    paged = paged_photo_text("future_home", query=query)
+    if paged is not None:
+        lines, total = paged
+        if not total:
+            await interaction.response.send_message(
+                embed=keepsake_embed("Future home", f"Nothing found for '{query}'."))
+            return
+        description = "\n".join(lines)
+        if total > PAGE_SIZE:
+            description += f"\n\nShowing {PAGE_SIZE} of {total}."
+        await interaction.response.send_message(
+            embed=keepsake_embed(f"Future home — {query}", description))
+        return
     results = logic.search_memories(load_future_home(), query)
     if not results:
         await interaction.response.send_message(
@@ -2756,6 +3010,19 @@ async def pets_add_slash(
 
 @pets_group.command(name="list", description="See your pet photos")
 async def pets_list_slash(interaction: discord.Interaction):
+    paged = paged_photo_text("pet")
+    if paged is not None:
+        lines, total = paged
+        if not total:
+            await interaction.response.send_message(
+                embed=keepsake_embed("Pets", "No pet photos yet. Post one in #pets, or react 🐾 to a photo in #memories."))
+            return
+        description = "\n".join(lines)
+        if total > PAGE_SIZE:
+            description += f"\n\nShowing {PAGE_SIZE} of {total}."
+        await interaction.response.send_message(
+            embed=keepsake_embed("Pets", description))
+        return
     pets = load_pets()
     if not pets:
         await interaction.response.send_message(
@@ -2929,6 +3196,10 @@ async def dua_add_slash(interaction: discord.Interaction, text: str):
         return
     if not text.strip():
         await interaction.response.send_message(embed=message_embed("Write the dua first."), ephemeral=True)
+        return
+    ok, error = sealed_available()
+    if not ok:
+        await interaction.response.send_message(embed=message_embed(error), ephemeral=True)
         return
     allowed = human_member_ids(interaction.guild)
     if interaction.user.id not in allowed:
@@ -3788,7 +4059,7 @@ async def find_prefix(ctx: commands.Context, *, query: str = ""):
     if not query.strip():
         await ctx.send(embed=message_embed("Tell me what to find: `,find <word or date>`."))
         return
-    title, description = search_text(load_memories(), query)
+    title, description = search_text_paged(query) or search_text(load_memories(), query)
     await ctx.send(embed=keepsake_embed(title, description))
 
 
@@ -6579,7 +6850,45 @@ async def timeline_slash(interaction: discord.Interaction, when: str | None = No
     await interaction.followup.send(embed=keepsake_embed("Timeline", text[:3900]))
 
 
+def stats_text_paged(requester_id: int) -> str:
+    """Stats from SQL aggregates; JSON-projection fallback."""
+    if STORE.db_ok:
+        STORE.migrate_all(STORE_FILES)
+        agg = STORE.stats_aggregate(requester_id)
+        if agg is not None:
+            if not agg["total"]:
+                return "Nothing saved yet."
+            kinds = sorted(
+                ((records_mod.KIND_LABELS.get(k, k), n) for k, n in agg["kinds"]),
+                key=lambda x: -x[1])
+            lines = [f"{agg['total']} memories across {len(kinds)} kinds"]
+            lines += [f"{label}: {n}" for label, n in kinds]
+            if agg["first"]:
+                lines.append(f"First: {agg['first']} — Latest: {agg['latest']}")
+            authors = sorted(agg["authors"], key=lambda x: -x[1])
+            if authors:
+                lines.append("By person: " + ", ".join(
+                    f"{n} {a}" for a, n in authors))
+            return "\n".join(lines)
+    return records_mod.stats_text(all_records_fresh(), requester_id=requester_id)
+
+
 def timeline_text_for(when: str | None, requester_id: int) -> str:
+    if not (when and when.strip().lower() in ("today", "on this day", "on-this-day")) \
+            and STORE.db_ok:
+        STORE.migrate_all(STORE_FILES)
+        months = STORE.timeline_months()
+        if not months:
+            return "No dated memories saved yet."
+        lines = []
+        for entry in months:
+            summary = ", ".join(
+                f"{n} {records_mod.KIND_LABELS.get(k, k).lower()}"
+                for k, n in entry["kinds"][:4])
+            lines.append(f"{entry['month']} — {entry['count']} saved ({summary})")
+            for date, title in entry["sample"]:
+                lines.append(f"  {date} {(title or '')[:60]}")
+        return "\n".join(lines)
     records = all_records_fresh()
     if when and when.strip().lower() in ("today", "on this day", "on-this-day"):
         today = datetime.now(timezone.utc).date().isoformat()
@@ -6603,14 +6912,14 @@ async def timeline_prefix(ctx: commands.Context, *, when: str = ""):
 @bot.tree.command(name="stats", description="How much you have saved, by kind")
 async def stats_slash(interaction: discord.Interaction):
     text = await asyncio.to_thread(
-        lambda: records_mod.stats_text(all_records_fresh(), requester_id=interaction.user.id))
+        lambda: stats_text_paged(interaction.user.id))
     await interaction.response.send_message(embed=keepsake_embed("Keepsake stats", text[:3900]))
 
 
 @bot.command(name="stats")
 async def stats_prefix(ctx: commands.Context):
     text = await asyncio.to_thread(
-        lambda: records_mod.stats_text(all_records_fresh(), requester_id=ctx.author.id))
+        lambda: stats_text_paged(ctx.author.id))
     await ctx.send(embed=keepsake_embed("Keepsake stats", text[:3900]))
 
 
@@ -6892,6 +7201,274 @@ async def handle_backup_action(send, user, guild, action: str,
     return True
 
 
+# ---------------------------------------------------------------- onboarding
+
+def _onboard_lines(guild) -> tuple[str, str]:
+    auth_line = (
+        f"Current auth mode: {SETTINGS.auth_mode}. "
+        + ("Only the listed people can use Keepsake."
+           if AUTH.configured else
+           "Anyone in this server can use Keepsake until the owner "
+           "sets KEEPSAKE_USER_IDS."))
+    if guild is None:
+        channel_line = "Run this inside your server to see channel status."
+    else:
+        present, missing = [], []
+        for key, name in CHANNEL_NAMES.items():
+            channel = routed_channel(guild, key)
+            (present if channel is not None else missing).append(f"#{name}")
+        channel_line = "Ready: " + (", ".join(present) or "none yet")
+        if missing:
+            channel_line += "\nMissing: " + ", ".join(missing) + " (owner: /setup)"
+    return auth_line, channel_line
+
+
+class OnboardView(discord.ui.View):
+    """Guided tour. Progress persists per user in the onboarding
+    store, so it resumes after restarts; only the person who
+    started it can tap through theirs."""
+
+    def __init__(self, user_id: int, guild):
+        super().__init__(timeout=900)
+        self.user_id = user_id
+        self.guild = guild
+        self._busy = False
+        for label, delta in (("‹ Back", -1), ("Next ›", 1)):
+            button = discord.ui.Button(
+                label=label, style=discord.ButtonStyle.secondary,
+                custom_id=f"keepsake_onboard_{'back' if delta < 0 else 'next'}")
+            button.callback = self._make_callback(delta)
+            self.add_item(button)
+        restart = discord.ui.Button(
+            label="Restart", style=discord.ButtonStyle.secondary,
+            custom_id="keepsake_onboard_restart")
+        restart.callback = self._restart
+        self.add_item(restart)
+
+    def embed(self) -> discord.Embed:
+        auth_line, channel_line = _onboard_lines(self.guild)
+        title, body, step, total = onboarding_mod.render_step(
+            load_onboarding(), self.user_id,
+            auth_line=auth_line, channel_line=channel_line)
+        embed = keepsake_embed(title, body)
+        embed.set_footer(text=f"Step {step + 1} of {total}")
+        return embed
+
+    async def _guard(self, interaction) -> bool:
+        if not is_authorized(interaction.user.id):
+            await _deny_interaction(interaction, "Keepsake is private to its two people.")
+            return False
+        if interaction.user.id != self.user_id:
+            await _deny_interaction(
+                interaction, "That tour is someone else's — run /onboard for yours.")
+            return False
+        if self._busy:
+            return False
+        self._busy = True
+        return True
+
+    def _make_callback(self, delta: int):
+        async def callback(interaction: discord.Interaction):
+            if not await self._guard(interaction):
+                return
+            try:
+                state = load_onboarding()
+                onboarding_mod.advance(state, self.user_id, delta, now_iso())
+                save_onboarding(state)
+                await interaction.response.edit_message(embed=self.embed(), view=self)
+            finally:
+                self._busy = False
+        return callback
+
+    async def _restart(self, interaction: discord.Interaction):
+        if not await self._guard(interaction):
+            return
+        try:
+            state = load_onboarding()
+            onboarding_mod.restart(state, self.user_id, now_iso())
+            save_onboarding(state)
+            await interaction.response.edit_message(embed=self.embed(), view=self)
+        finally:
+            self._busy = False
+
+    async def on_timeout(self) -> None:
+        # Progress is already persisted; /onboard resumes the tour.
+        pass
+
+
+@bot.tree.command(name="onboard", description="Guided tour: what Keepsake is and how to use it")
+async def onboard_slash(interaction: discord.Interaction):
+    view = OnboardView(interaction.user.id, interaction.guild)
+    await interaction.response.send_message(embed=view.embed(), view=view)
+
+
+@bot.command(name="onboard")
+async def onboard_prefix(ctx: commands.Context):
+    view = OnboardView(ctx.author.id, ctx.guild)
+    await ctx.send(embed=view.embed(), view=view)
+
+
+# ---------------------------------------------------------------- reminders
+
+remind_group = app_commands.Group(name="remind", description="Reminders for you or both of you")
+
+
+def _create_reminder(user, guild, channel_id, text, when, repeat, who,
+                     timezone_name):
+    """(reminder, error). Shared by slash + prefix."""
+    if guild is None:
+        return None, "Run this inside your server."
+    if not (text or "").strip():
+        return None, "Tell me what to remind you about. Nothing was saved."
+    state = load_reminders()
+    tz_name = timezone_name or (state.get("tz") or {}).get(str(user.id))
+    now = datetime.now(timezone.utc)
+    due, label_or_error = reminders_mod.parse_when(when, now, tz_name)
+    if due is None:
+        return None, label_or_error
+    if timezone_name:
+        state.setdefault("tz", {})[str(user.id)] = timezone_name
+    targets = human_member_ids(guild) if who == "both" else [user.id]
+    reminder = reminders_mod.add_reminder(
+        state, user_id=user.id, user_name=user.display_name,
+        channel_id=channel_id, guild_id=guild.id, text=text,
+        due_utc=due, repeat=repeat or "none", who=who or "self",
+        target_ids=targets, tz_label=label_or_error, now=now)
+    save_reminders(state)
+    return reminder, None
+
+
+@remind_group.command(name="add", description="Set a reminder")
+@app_commands.describe(
+    text="What to remind you about",
+    when="e.g. in 2h, tomorrow 9am, 19:30 PST, 2026-01-01 09:00",
+    repeat="none, daily, or weekly",
+    who="self or both",
+    timezone="Your timezone, e.g. America/Los_Angeles (saved for next time)",
+)
+@app_commands.choices(
+    repeat=[app_commands.Choice(name=r, value=r) for r in reminders_mod.REPEATS],
+    who=[app_commands.Choice(name="just me", value="self"),
+         app_commands.Choice(name="both of us", value="both")],
+)
+async def remind_add_slash(interaction: discord.Interaction, text: str, when: str,
+                           repeat: str = "none", who: str = "self",
+                           timezone: str | None = None):
+    if rate_limited(interaction.user.id, "remind"):
+        await _deny_interaction(interaction, "Slow down a little — try again in a few seconds. Nothing was saved.")
+        return
+    reminder, error = _create_reminder(
+        interaction.user, interaction.guild, interaction.channel_id,
+        text, when, repeat, who, timezone)
+    if reminder is None:
+        await interaction.response.send_message(
+            embed=message_embed(error), ephemeral=True)
+        return
+    await interaction.response.send_message(embed=keepsake_embed(
+        "Reminder set", reminders_mod.format_reminder(reminder)))
+
+
+@remind_group.command(name="list", description="Your reminders")
+async def remind_list_slash(interaction: discord.Interaction):
+    mine = reminders_mod.list_reminders(load_reminders(), interaction.user.id)
+    if not mine:
+        await interaction.response.send_message(embed=keepsake_embed(
+            "Reminders", "No reminders set. Try /remind add."))
+        return
+    lines = [reminders_mod.format_reminder(r) for r in mine[:PAGE_SIZE]]
+    if len(mine) > PAGE_SIZE:
+        lines.append(f"\nShowing {PAGE_SIZE} of {len(mine)}.")
+    await interaction.response.send_message(
+        embed=keepsake_embed("Reminders", "\n".join(lines)))
+
+
+@remind_group.command(name="cancel", description="Cancel a reminder by its id")
+@app_commands.describe(reminder_id="The id shown in /remind list")
+async def remind_cancel_slash(interaction: discord.Interaction, reminder_id: str):
+    state = load_reminders()
+    if not reminders_mod.cancel_reminder(state, reminder_id, interaction.user.id):
+        await interaction.response.send_message(embed=message_embed(
+            "No reminder with that id that you created. Nothing was changed."),
+            ephemeral=True)
+        return
+    save_reminders(state)
+    await interaction.response.send_message(
+        embed=keepsake_embed("Reminders", "Cancelled."))
+
+
+bot.tree.add_command(remind_group)
+
+
+@bot.command(name="remind")
+async def remind_prefix(ctx: commands.Context, *args: str):
+    """`,remind add in 2h | call mum`, `,remind list`,
+    `,remind cancel <id>`, `,remind tz America/Los_Angeles`."""
+    if not args or args[0].lower() == "list":
+        mine = reminders_mod.list_reminders(load_reminders(), ctx.author.id)
+        text = "\n".join(reminders_mod.format_reminder(r) for r in mine[:PAGE_SIZE]) \
+            or "No reminders set. Try `,remind add in 2h | call mum`."
+        await ctx.send(embed=keepsake_embed("Reminders", text))
+        return
+    sub = args[0].lower()
+    if sub == "cancel" and len(args) > 1:
+        state = load_reminders()
+        if reminders_mod.cancel_reminder(state, args[1], ctx.author.id):
+            save_reminders(state)
+            await ctx.send(embed=keepsake_embed("Reminders", "Cancelled."))
+        else:
+            await ctx.send(embed=message_embed(
+                "No reminder with that id that you created. Nothing was changed."))
+        return
+    if sub == "tz" and len(args) > 1:
+        tz, label_or_error = reminders_mod.resolve_tz(args[1])
+        if tz is None:
+            await ctx.send(embed=message_embed(label_or_error))
+            return
+        state = load_reminders()
+        state.setdefault("tz", {})[str(ctx.author.id)] = args[1]
+        save_reminders(state)
+        await ctx.send(embed=keepsake_embed(
+            "Reminders", f"Your timezone is saved as {label_or_error}."))
+        return
+    if sub == "add":
+        rest = " ".join(args[1:])
+        if "|" not in rest:
+            await ctx.send(embed=message_embed(
+                "Use `,remind add in 2h | call mum` — when, a |, then what. "
+                "Add `daily` or `weekly` before the | to repeat, and "
+                "`both` to remind both of you."))
+            return
+        when_part, text = (part.strip() for part in rest.split("|", 1))
+        repeat = "none"
+        who = "self"
+        words = when_part.split()
+        cleaned = []
+        for word in words:
+            if word.lower() in ("daily", "weekly"):
+                repeat = word.lower()
+            elif word.lower() == "both":
+                who = "both"
+            else:
+                cleaned.append(word)
+        if rate_limited(ctx.author.id, "remind"):
+            await ctx.send(embed=message_embed(
+                "Slow down a little — try again in a few seconds. Nothing was saved."))
+            return
+        reminder, error = _create_reminder(
+            ctx.author, ctx.guild, ctx.channel.id, text,
+            " ".join(cleaned), repeat, who, None)
+        if reminder is None:
+            await ctx.send(embed=message_embed(error))
+            return
+        await ctx.send(embed=keepsake_embed(
+            "Reminder set", reminders_mod.format_reminder(reminder)))
+        return
+    await ctx.send(embed=message_embed(
+        "Use `,remind add in 2h | call mum`, `,remind list`, "
+        "`,remind cancel <id>`, or `,remind tz America/Los_Angeles`."))
+
+
+
 # ---------------------------------------------------------------- health / admin / delete
 
 def health_text(guild=None) -> str:
@@ -6904,6 +7481,8 @@ def health_text(guild=None) -> str:
         "backup": backup_loop.is_running(),
         "daily-memory": daily_memory_loop.is_running(),
         "reading": reading_task is not None and not reading_task.done(),
+        "reminders": reminder_loop.is_running(),
+        "metrics": metrics_loop.is_running(),
     }
     shard = "single process"
     if SETTINGS.shard_count:
@@ -6921,26 +7500,43 @@ def health_text(guild=None) -> str:
         api_status={"Gateway": shard,
                     "Liveness": "process running",
                     "Readiness": "ready" if bot.is_ready() and STORE.db_ok else
-                                 ("ready (JSON-only)" if bot.is_ready() else "starting")})
+                                 ("ready (JSON-only)" if bot.is_ready() else "starting"),
+                    "Encryption": (
+                        "on (sealed content encrypted at rest)"
+                        if CRYPTO.enabled and not STORE.sealed_error else
+                        f"PROBLEM — {STORE.sealed_error or CRYPTO.detail}"
+                        if (STORE.sealed_error or SETTINGS.encryption_key) else
+                        "off (sealed content is access-controlled plaintext; "
+                        "set KEEPSAKE_ENCRYPTION_KEY to encrypt)")})
     return text + "\n\n" + METRICS.text()
 
 
 @bot.tree.command(name="health", description="Check the bot, database and backups")
-async def health_slash(interaction: discord.Interaction):
+@app_commands.describe(export="Attach the latest metrics snapshot file (owner only)")
+async def health_slash(interaction: discord.Interaction, export: bool = False):
     if not is_sensitive_user(interaction.user.id, interaction.guild):
         await _deny_interaction(interaction, "Health is owner-only.")
         return
+    files = []
+    if export:
+        path = await asyncio.to_thread(METRICS.write_snapshot, DATA_DIR)
+        files = [discord.File(str(path), filename=path.name)]
     await interaction.response.send_message(
         embed=keepsake_embed("Keepsake health", health_text(interaction.guild)[:3900]),
-        ephemeral=True)
+        files=files, ephemeral=True)
 
 
 @bot.command(name="health")
-async def health_prefix(ctx: commands.Context):
+async def health_prefix(ctx: commands.Context, *args: str):
     if not is_sensitive_user(ctx.author.id, ctx.guild):
         await ctx.send(embed=message_embed("Health is owner-only."))
         return
-    await ctx.send(embed=keepsake_embed("Keepsake health", health_text(ctx.guild)[:3900]))
+    files = []
+    if args and args[0].lower() == "export":
+        path = await asyncio.to_thread(METRICS.write_snapshot, DATA_DIR)
+        files = [discord.File(str(path), filename=path.name)]
+    await ctx.send(embed=keepsake_embed("Keepsake health", health_text(ctx.guild)[:3900]),
+                   files=files)
 
 
 def delete_user_data(user_id: int) -> dict:
@@ -7076,6 +7672,61 @@ async def daily_memory_loop() -> None:
 
 @daily_memory_loop.before_loop
 async def _before_daily_memory_loop():
+    await bot.wait_until_ready()
+
+
+@tasks.loop(seconds=30)
+async def reminder_loop() -> None:
+    """Fire due reminders exactly once: state is advanced and
+    saved before sending, so a restart cannot re-fire them."""
+    try:
+        state = load_reminders()
+        due = reminders_mod.due_reminders(state, datetime.now(timezone.utc))
+        if not due:
+            return
+        save_reminders(state)
+        for reminder in due:
+            channel = bot.get_channel(reminder.get("channel_id") or 0)
+            if channel is None:
+                logger.warning("Reminder %s channel gone; dropped after firing",
+                               reminder.get("id"))
+                continue
+            mentions = " ".join(f"<@{uid}>" for uid in reminder.get("target_ids") or [])
+            try:
+                await channel.send(
+                    content=mentions or None,
+                    embed=keepsake_embed(
+                        "Reminder", reminder.get("text") or ""),
+                    allowed_mentions=discord.AllowedMentions(
+                        users=True, everyone=False, roles=False))
+            except discord.DiscordException:
+                logger.exception("Reminder %s send failed", reminder.get("id"))
+    except Exception:
+        logger.exception("Reminder loop failed")
+
+
+@reminder_loop.before_loop
+async def _before_reminder_loop():
+    await bot.wait_until_ready()
+
+
+@reminder_loop.error
+async def _reminder_loop_error(error: Exception) -> None:
+    logger.exception("Reminder loop error (loop keeps running): %s", error)
+    METRICS.api_failure("reminder-loop")
+
+
+@tasks.loop(hours=1)
+async def metrics_loop() -> None:
+    """Periodic bounded metrics snapshot under DATA_DIR/metrics/."""
+    try:
+        await asyncio.to_thread(METRICS.write_snapshot, DATA_DIR)
+    except Exception:
+        logger.exception("Metrics snapshot failed")
+
+
+@metrics_loop.before_loop
+async def _before_metrics_loop():
     await bot.wait_until_ready()
 
 
