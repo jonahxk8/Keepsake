@@ -57,7 +57,11 @@ def make_verse_payload(keys, missing_audio=()):
         surah, ayah = key.split(":")
         verse = {
             "verse_key": key,
-            "text_uthmani": "test",
+            "text_uthmani": "بسم الله الرحمن",
+            "words": [
+                {"char_type_name": "word", "text_uthmani": w}
+                for w in ("بسم", "الله", "الرحمن")
+            ] + [{"char_type_name": "end", "text_uthmani": "١"}],
             "juz_number": 22,
             "page_number": 440,
             "hizb_number": 44,
@@ -150,21 +154,42 @@ class FakeVoiceChannel:
         return self._vc
 
 
+class FakeMessage:
+    """The live player message: records every edit."""
+
+    def __init__(self, kwargs):
+        self.kwargs = kwargs
+        self.edits = []
+
+    async def edit(self, **kwargs):
+        self.edits.append(kwargs)
+        return self
+
+
 class FakeTextChannel:
-    """Records what the bot sends when a recitation finishes."""
+    """Records what the bot sends; send returns a FakeMessage
+    like Discord does, so the player can edit it live."""
 
     def __init__(self):
         self.sent = []
+        self.messages = []
 
     async def send(self, **kwargs):
         self.sent.append(kwargs)
+        message = FakeMessage(kwargs)
+        self.messages.append(message)
+        return message
 
 
-class FakeSource:
-    """Stands in for FFmpegPCMAudio — no ffmpeg process spawned."""
+class FakeSource(discord.AudioSource):
+    """Stands in for FFmpegPCMAudio — no ffmpeg process spawned.
+    A real AudioSource so PCMVolumeTransformer wraps it."""
 
     def __init__(self, url):
         self.url = url
+
+    def read(self):
+        return b""
 
 
 class TestReciteRange(unittest.TestCase):
@@ -265,9 +290,12 @@ class TestFetchRecitation(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(bot, "fetch_quran", new=mock.AsyncMock(return_value=payload)):
             queue, error = await bot.fetch_quran_recitation("36", 1, 3, 1)
         self.assertIsNone(error)
-        self.assertEqual([key for key, _url in queue], ["36:1", "36:2", "36:3"])
-        for _key, url in queue:
-            self.assertTrue(url.startswith("https://verses.quran.com/"))
+        self.assertEqual([item["key"] for item in queue],
+                         ["36:1", "36:2", "36:3"])
+        for item in queue:
+            self.assertTrue(item["url"].startswith("https://verses.quran.com/"))
+            self.assertEqual(item["words"], ["بسم", "الله", "الرحمن"])
+            self.assertEqual(item["translation"], "test translation")
 
     async def test_fetch_uses_the_reciter(self):
         # The reciter id goes to the API as the audio parameter.
@@ -275,20 +303,34 @@ class TestFetchRecitation(unittest.IsolatedAsyncioTestCase):
         fake_fetch = mock.AsyncMock(return_value=payload)
         with mock.patch.object(bot, "fetch_quran", new=fake_fetch):
             await bot.fetch_quran_recitation("36", 1, 1, 7)
-        args, _kwargs = fake_fetch.call_args
-        self.assertEqual(args[1]["audio"], 7)
+        verse_call = fake_fetch.call_args_list[0]
+        self.assertEqual(verse_call.args[1]["audio"], 7)
 
     async def test_fetch_dosari_builds_everyayah_queue(self):
-        # Reciter 13 never hits Quran.com for audio.
-        fake_fetch = mock.AsyncMock(side_effect=AssertionError("no API call"))
+        # Reciter 13's audio comes from everyayah; Quran.com is
+        # only asked for text/words/segments, never audio=13.
+        payload = make_verse_payload(["36:1", "36:2", "36:3"])
+        fake_fetch = mock.AsyncMock(return_value=payload)
         with mock.patch.object(bot, "fetch_quran", new=fake_fetch):
             queue, error = await bot.fetch_quran_recitation("36", 1, 3, 13)
         self.assertIsNone(error)
-        self.assertEqual(queue, [
-            ("36:1", "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/036001.mp3"),
-            ("36:2", "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/036002.mp3"),
-            ("36:3", "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/036003.mp3"),
+        self.assertEqual([item["url"] for item in queue], [
+            "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/036001.mp3",
+            "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/036002.mp3",
+            "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/036003.mp3",
         ])
+        for call in fake_fetch.call_args_list:
+            self.assertNotEqual(call.args[1].get("audio"), 13)
+
+    async def test_fetch_dosari_api_down_still_queues(self):
+        # Quran.com down: Dosari still plays, text just missing.
+        with mock.patch.object(bot, "fetch_quran",
+                               new=mock.AsyncMock(return_value=None)):
+            queue, error = await bot.fetch_quran_recitation("36", 1, 2, 13)
+        self.assertIsNone(error)
+        self.assertEqual(len(queue), 2)
+        self.assertEqual(queue[0]["arabic"], "")
+        self.assertEqual(queue[0]["translation"], "")
 
     async def test_fetch_bad_range_is_an_error(self):
         queue, error = await bot.fetch_quran_recitation("Nope", None, None, 1)
@@ -306,7 +348,7 @@ class TestFetchRecitation(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(bot, "fetch_quran", new=mock.AsyncMock(return_value=payload)):
             queue, error = await bot.fetch_quran_recitation("36", 1, 3, 1)
         self.assertIsNone(error)
-        self.assertEqual([key for key, _url in queue], ["36:1", "36:3"])
+        self.assertEqual([item["key"] for item in queue], ["36:1", "36:3"])
 
 
 class TestVoiceJoin(unittest.IsolatedAsyncioTestCase):
@@ -557,7 +599,7 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
 
     async def test_recite_plays_ayah_by_ayah_in_order(self):
         channel, guild, member, text = self._setup()
-        title, body = await bot.voice_recite(guild, member, text, "36", 1, 3, {"reciter_id": 1})
+        title, body, _sent = await bot.voice_recite(guild, member, text, "36", 1, 3, {"reciter_id": 1})
         self.assertIsNotNone(title)
         self.assertIn("36:1", title)
         self.assertIn("3 ayahs", body)
@@ -565,7 +607,7 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session["current"], "36:1")
         vc = session["voice_client"]
         self.assertEqual(len(vc.played), 1)
-        self.assertEqual(vc.played[0][0].url, "https://verses.quran.com/AbdulBaset/Murattal/mp3/036001.mp3")
+        self.assertEqual(vc.played[0][0].original.url, "https://verses.quran.com/AbdulBaset/Murattal/mp3/036001.mp3")
 
         await self._advance(vc)
         self.assertEqual(session["current"], "36:2")
@@ -574,21 +616,24 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session["current"], "36:3")
         self.assertEqual(len(vc.played), 3)
         await self._advance(vc)
-        # Queue drained: finished message in the text channel.
+        # Queue drained: the player becomes its finished form.
         self.assertEqual(session["current"], None)
-        self.assertEqual(len(text.sent), 1)
-        self.assertEqual(text.sent[0]["embed"].title, "finished")
+        self.assertEqual(len(text.sent), 1)  # just the player
+        final = text.messages[0].edits[-1]
+        self.assertTrue(final["embed"].title.startswith("finished — Ya-Sin"))
+        self.assertIn("3 ayahs", final["embed"].title)
+        self.assertTrue(all(b.disabled for b in final["view"].children))
 
     async def test_recite_range_uses_from_and_to(self):
         channel, guild, member, text = self._setup(keys=("36:2", "36:3"))
-        title, body = await bot.voice_recite(guild, member, text, "36", 2, 3, {"reciter_id": 1})
+        title, body, _sent = await bot.voice_recite(guild, member, text, "36", 2, 3, {"reciter_id": 1})
         self.assertIsNotNone(title)
         self.assertIn("2 ayahs", body)
         self.assertEqual(bot.voice_sessions[123]["current"], "36:2")
 
     async def test_recite_bad_range_starts_nothing(self):
         channel, guild, member, text = self._setup()
-        title, body = await bot.voice_recite(guild, member, text, "Nope", None, None, {"reciter_id": 1})
+        title, body, _sent = await bot.voice_recite(guild, member, text, "Nope", None, None, {"reciter_id": 1})
         self.assertIsNone(title)
         self.assertIn("No surah", body)
         self.assertNotIn(123, bot.voice_sessions)
@@ -596,7 +641,7 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
     async def test_recite_when_not_in_voice_channel(self):
         channel, guild, member, text = self._setup()
         member.voice = SimpleNamespace(channel=None)
-        title, body = await bot.voice_recite(guild, member, text, "36", 1, 3, {"reciter_id": 1})
+        title, body, _sent = await bot.voice_recite(guild, member, text, "36", 1, 3, {"reciter_id": 1})
         self.assertIsNone(title)
         self.assertIn("Join a voice channel first", body)
 
@@ -614,9 +659,11 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         # nothing — no new play, no finished message.
         _source, after = vc.played[-1]
         after(None)
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.01)
         self.assertEqual(len(vc.played), 1)
-        self.assertEqual(text.sent, [])
+        self.assertEqual(len(text.sent), 1)  # just the player
+        self.assertTrue(
+            text.messages[0].edits[-1]["embed"].title.startswith("stopped"))
 
     async def test_stop_when_nothing_reciting(self):
         self.assertFalse(bot.voice_stop(123))
@@ -630,11 +677,11 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(
             bot, "make_ffmpeg_source", side_effect=Exception("bad url")
         ):
-            title, body = await bot.voice_recite(guild, member, text, "36", 1, 3, {"reciter_id": 1})
+            title, body, _sent = await bot.voice_recite(guild, member, text, "36", 1, 3, {"reciter_id": 1})
         self.assertIsNotNone(title)
-        self.assertEqual(len(text.sent), 1)
-        self.assertIn("could not play", text.sent[0]["embed"].description)
-        self.assertNotEqual(text.sent[0]["embed"].title, "finished")
+        self.assertEqual(len(text.sent), 1)  # just the player
+        final = text.messages[0].edits[-1]
+        self.assertIn("could not play", final["embed"].title)
 
     async def test_one_bad_ayah_is_skipped(self):
         # Only the first ayah's audio fails: it is skipped and
@@ -647,17 +694,18 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
             return FakeSource(url)
 
         with mock.patch.object(bot, "make_ffmpeg_source", side_effect=source_for):
-            title, body = await bot.voice_recite(guild, member, text, "36", 1, 3, {"reciter_id": 1})
+            title, body, _sent = await bot.voice_recite(guild, member, text, "36", 1, 3, {"reciter_id": 1})
         self.assertIsNotNone(title)
         vc = bot.voice_sessions[123]["voice_client"]
         self.assertEqual(len(vc.played), 1)
-        self.assertEqual(vc.played[0][0].url, "https://verses.quran.com/AbdulBaset/Murattal/mp3/036002.mp3")
+        self.assertEqual(vc.played[0][0].original.url, "https://verses.quran.com/AbdulBaset/Murattal/mp3/036002.mp3")
         await self._advance(vc)
         self.assertEqual(len(vc.played), 2)
-        self.assertEqual(vc.played[1][0].url, "https://verses.quran.com/AbdulBaset/Murattal/mp3/036003.mp3")
+        self.assertEqual(vc.played[1][0].original.url, "https://verses.quran.com/AbdulBaset/Murattal/mp3/036003.mp3")
         await self._advance(vc)
         self.assertEqual(len(text.sent), 1)
-        self.assertEqual(text.sent[0]["embed"].title, "finished")
+        self.assertTrue(
+            text.messages[0].edits[-1]["embed"].title.startswith("finished"))
 
     async def test_stop_on_a_broken_client_does_not_crash(self):
         channel, guild, member, text = self._setup()
@@ -691,7 +739,7 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         # Second recitation, different surah.
         payload = make_verse_payload(["37:1", "37:2"])
         with mock.patch.object(bot, "fetch_quran", new=mock.AsyncMock(return_value=payload)):
-            title, body = await bot.voice_recite(guild, member, text, "37", 1, 2, {"reciter_id": 1})
+            title, body, _sent = await bot.voice_recite(guild, member, text, "37", 1, 2, {"reciter_id": 1})
         self.assertIsNotNone(title)
         self.assertEqual(vc.stopped, 1)
         session = bot.voice_sessions[123]
@@ -742,7 +790,7 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         lock = bot._voice_locks.setdefault(123, asyncio.Lock())
         await lock.acquire()
         try:
-            title, body = await bot.voice_recite(
+            title, body, _sent = await bot.voice_recite(
                 guild, member, text, "36", 1, 3, {"reciter_id": 1})
         finally:
             lock.release()
@@ -774,6 +822,8 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         self.assertIn("leave", names)
         self.assertIn("pause", names)
         self.assertIn("now", names)
+        self.assertIn("volume", names)
+        self.assertLessEqual(len(names), 25)
 
 
 class TestVoiceSilenceRegression(unittest.TestCase):

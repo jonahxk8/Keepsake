@@ -283,15 +283,15 @@ does not answer, the bot says so plainly and never invents text.
 - `/quran daily` — today's verse, the same one for both of you
 - `/quran translation <name>` — set the translation (Saheeh International is the default)
 - `/quran translations` — the translations the bot can use
-- `/quran reciter <name>` — set the reciter for audio
-- `/quran reciters` — the reciters the bot can use
+- `/quran reciter <name>` — set the reciter for audio (blank lists them)
 - `/quran join` — the bot joins the voice channel you are in
-- `/quran recite <surah> [from ayah] [to ayah]` — recite a surah (or part of it) in your voice channel, ayah by ayah, with the reciter you set above
+- `/quran recite <surah> [from ayah] [to ayah]` — recite a surah (or part of it) in your voice channel, with a live player: current ayah, Arabic with the word being recited underlined, English translation under it, pause/play, next, stop and volume buttons
 - `/quran pause` — pause, run it again to resume (prefix: `,quran pause` / `,quran resume`)
 - `/quran now` — what is reciting right now
+- `/quran volume <0-150>` — recitation volume (blank to see it)
 - `/quran stop` — stop the recitation, stay in the voice channel
 - `/quran leave` — leave the voice channel
-- Prefix: `,quran join`, `,quran recite 36`, `,quran pause`, `,quran resume`, `,quran now`, `,quran stop`, `,quran leave`
+- Prefix: `,quran join`, `,quran recite 36`, `,quran pause`, `,quran resume`, `,quran volume 80`, `,quran now`, `,quran stop`, `,quran leave`
 - `/quran bookmark 2:152 [note]` — save a verse to return to
 - `/quran bookmarks` — your saved verses
 - `/quran unbookmark 2:152` — remove a saved verse
@@ -378,11 +378,21 @@ where it is back from the message itself.
 **26. Voice recitation — the bot joins your voice channel**
 `/quran join`, then `/quran recite 36` (or a range, e.g.
 `/quran recite 36 1 10`). The bot plays the recitation audio
-from Quran.com, ayah by ayah, in order, with the reciter set
-by `/quran reciter`. One recitation at a time — starting a new
-one stops the old one. `/quran stop` stops the recitation and
-stays in the channel; `/quran leave` leaves; `/quran pause` (again to resume) and `/quran now` do
-what they say. When the
+ayah by ayah, in order, with the reciter set by
+`/quran reciter`, and posts a live player message: the current
+ayah in Arabic with the word being recited underlined so you
+can follow along, the English translation under it, and
+pause/play, next, stop and volume buttons. Word timing comes
+from Quran.com's real per-word segments where the reciter has
+them (Yasser Al-Dosari included); for a reciter without them
+(Mohamed al-Tablawi) it is estimated from the audio length, so
+the underline is close rather than exact. Volume is 0–150%
+(buttons or `/quran volume 80`) and is remembered. One
+recitation at a time — starting a new one stops the old one.
+`/quran stop` stops the recitation and stays in the channel;
+`/quran leave` leaves; `/quran pause` (again to resume) and
+`/quran now` do what they say. When it ends, the player turns
+into a plain finished note with the buttons off. When the
 last ayah finishes, the bot says so in the channel and leaves
 after a few idle minutes; it also leaves shortly after being
 left alone in voice. If it does not have
@@ -934,13 +944,13 @@ keepsake/
 | `/quran daily` / `,quran daily` | Today's verse, the same for both of you |
 | `/quran translation <name>` / `,quran translation <name>` | Set the translation |
 | `/quran translations` / `,quran translations` | The translations the bot can use |
-| `/quran reciter <name>` / `,quran reciter <name>` | Set the reciter for audio |
-| `/quran reciters` / `,quran reciters` | The reciters the bot can use |
+| `/quran reciter [name]` / `,quran reciter <name>` | Set the reciter for audio (slash blank lists them) |
 | `/quran join` / `,quran join` | Join the voice channel you are in |
-| `/quran recite <surah> [from] [to]` / `,quran recite <surah> [from] [to]` | Recite a surah in your voice channel, ayah by ayah |
+| `/quran recite <surah> [from] [to]` / `,quran recite <surah> [from] [to]` | Recite a surah in voice, live player with follow-along underline |
 | `/quran pause` / `,quran pause` | Pause the recitation (slash: run again to resume) |
 | `,quran resume` | Resume the recitation |
 | `/quran now` / `,quran now` | What is reciting right now |
+| `/quran volume [0-150]` / `,quran volume [0-150]` | Recitation volume |
 | `/quran stop` / `,quran stop` | Stop the recitation, stay in the voice channel |
 | `/quran leave` / `,quran leave` | Leave the voice channel |
 | `/quran bookmark 2:152 [note]` / `,quran bookmark 2:152 [note]` | Save a verse to return to |
@@ -1000,6 +1010,18 @@ code — only surah names and verse counts, as metadata.
 
 
 ## Changelog
+
+- **v10.5.0** — live recitation player: one message edited as
+  it plays, current ayah in Arabic with the word being recited
+  underlined, English translation under it, pause/play, next,
+  stop and volume −/+ buttons (0–150%, remembered, also
+  `/quran volume`). Word timing from Quran.com's real segments
+  where available (Dosari included via chapter reciter 97);
+  estimated from audio duration otherwise. Edits throttled to
+  Discord's rate limits; pause freezes the underline. The
+  reciters list folded into `/quran reciter` (blank) to free a
+  command slot for volume. A failed voice self-check is no
+  longer cached forever.
 
 - **v10.4.2** — voice silence fix: davey pinned below 0.2
   (0.2's DAVE key-transition change vs discord.py 2.7.1 meant

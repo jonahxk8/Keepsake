@@ -59,8 +59,10 @@ import math
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
+import time
 import traceback
 import urllib.error
 import urllib.parse
@@ -1667,6 +1669,9 @@ class KeepsakeBot(_BotBase):
         # message.
         for flavour in logic.HELP_FLAVOURS:
             self.add_view(HelpView(flavour, with_nav=True))
+        # Recitation player buttons: persistent custom_ids, so a
+        # tap after a restart answers plainly instead of erroring.
+        self.add_view(PlayerView())
         # Check-in buttons keep working after a restart: item ids
         # are stable, and the tapper is the DM owner.
         try:
@@ -6521,7 +6526,7 @@ async def quran_audio_data(reference: str, reciter_value, state: dict) -> tuple[
     else:
         rid = logic.quran_reciter_id(reciter_value)
         if rid is None:
-            return None, "No reciter by that name. Try /quran reciters."
+            return None, "No reciter by that name. Run /quran reciter to list them."
     tid = state.get("translation_id", 20)
     payload = await fetch_quran(
         f"/verses/by_key/{key}",
@@ -6815,7 +6820,11 @@ def voice_self_check() -> bool:
         ok = False
     finally:
         _cleanup_temp(path)
-    _voice_self_check = ok
+    # Cache success only: a failure may be a transient host state
+    # (or a mocked dependency in tests) and must not poison every
+    # later check.
+    if ok:
+        _voice_self_check = True
     return ok
 
 
@@ -6862,42 +6871,95 @@ def voice_ensure_opus() -> str | None:
     return None
 
 
-async def fetch_quran_recitation(surah_text, from_ayah, to_ayah, reciter_id) -> tuple[list, str | None]:
-    """[(verse key, audio url)] for a recitation range, in order.
-    One API request for the whole surah, audio for every ayah.
-    Returns ([], error) when the range is bad or Quran.com does
-    not answer."""
+async def fetch_quran_recitation(surah_text, from_ayah, to_ayah, reciter_id,
+                                 translation_id: int = 20) -> tuple[list, str | None]:
+    """Recitation queue for a range, in order: [{key, url, arabic,
+    translation, words, segments}] — everything the live player
+    needs per ayah. Arabic, translation and word list come from
+    Quran.com (never invented); word segments come from its
+    chapter-recitation timestamps where that reciter has them
+    (Dosari included, chapter reciter 97). Yasser Al-Dosari's
+    audio URLs are built from everyayah.com directly, and if
+    Quran.com is down his recitation still plays — the player
+    just shows the reference without text. Returns ([], error)
+    when the range is bad or nothing can play."""
     refs, error = logic.quran_recite_range(surah_text, from_ayah, to_ayah)
     if error is not None:
         return [], error
-    if reciter_id in logic.EVERYAYAH_RECITERS:
-        # Yasser Al-Dosari: build everyayah URLs directly.
-        queue = []
-        for ref in refs:
-            surah, ayah = ref.split(":")
-            url = logic.reciter_audio_url(reciter_id, surah, ayah)
-            if url:
-                queue.append((ref, url))
-        return (queue, None) if queue else ([], QURAN_NOT_ANSWERING)
     chapter = logic.quran_chapter_by_name(surah_text)
     payload = await fetch_quran(
         f"/verses/by_chapter/{chapter['id']}",
         {
-            "audio": reciter_id,
+            "translations": translation_id,
+            "audio": logic.quran_api_audio_id(reciter_id),
             "fields": "text_uthmani",
+            "words": "true",
+            "word_fields": "text_uthmani",
             "per_page": chapter["verses_count"],
         },
         cache_hours=24 * 30,
     )
-    verses, _pagination = logic.parse_quran_verses(payload, 20) if payload else ([], None)
-    if not verses:
-        return [], QURAN_NOT_ANSWERING
+    verses, _pagination = logic.parse_quran_verses(
+        payload, translation_id) if payload else ([], None)
     by_key = {verse["key"]: verse for verse in verses}
-    ordered = [by_key[ref] for ref in refs if ref in by_key]
-    queue, _skipped = logic.quran_recite_plan(ordered)
+    segments = {}
+    chapter_reciter = logic.CHAPTER_RECITER_IDS.get(reciter_id)
+    if chapter_reciter is not None:
+        seg_payload = await fetch_quran(
+            f"/chapter_recitations/{chapter_reciter}/{chapter['id']}",
+            {"segments": "true"},
+            cache_hours=24 * 30,
+        )
+        segments = logic.parse_word_segments(seg_payload)
+    queue = []
+    for ref in refs:
+        verse = by_key.get(ref) or {}
+        if reciter_id in logic.EVERYAYAH_RECITERS:
+            surah, ayah = ref.split(":")
+            url = logic.reciter_audio_url(reciter_id, surah, ayah)
+        else:
+            url = verse.get("audio_url")
+        if not url:
+            continue
+        queue.append({
+            "key": ref,
+            "url": url,
+            "arabic": verse.get("arabic", ""),
+            "translation": verse.get("translation", ""),
+            "words": verse.get("words") or [],
+            "segments": segments.get(ref),
+        })
     if not queue:
         return [], QURAN_NOT_ANSWERING
     return queue, None
+
+
+def _probe_duration_sync(path: str) -> float | None:
+    """Seconds of audio in a downloaded ayah file, via ffprobe
+    (ships with ffmpeg) or ffmpeg's own header line. Only needed
+    to estimate word timing when real segments are missing."""
+    if not path or not os.path.isfile(path):
+        return None
+    ffprobe = shutil.which("ffprobe")
+    try:
+        if ffprobe:
+            out = subprocess.run(
+                [ffprobe, "-v", "error", "-show_entries",
+                 "format=duration", "-of", "csv=p=0", path],
+                capture_output=True, text=True, timeout=10)
+            return float(out.stdout.strip())
+        ffmpeg = ffmpeg_executable()
+        if ffmpeg:
+            out = subprocess.run([ffmpeg, "-i", path],
+                                 capture_output=True, text=True, timeout=10)
+            return logic.parse_ffmpeg_duration(out.stderr)
+    except Exception:
+        logger.exception("Voice: duration probe failed")
+    return None
+
+
+async def probe_ayah_duration(path: str) -> float | None:
+    return await asyncio.to_thread(_probe_duration_sync, path)
 
 
 async def voice_join(member, guild) -> tuple[object | None, str | None]:
@@ -6943,6 +7005,216 @@ async def voice_join(member, guild) -> tuple[object | None, str | None]:
                       "Connect and Speak there, then try again.")
 
 
+# ---------------------------------------------------------------- live player
+#
+# One message per recitation, edited live: current ayah, Arabic
+# with the word being recited underlined, English translation
+# under it, and pause/play, next, stop and volume buttons. Edits
+# go through logic.EditThrottle (max ~1 per 1.2s, unchanged text
+# never re-sent, 429 backs off) so following along never turns
+# into rate-limit spam or crashes playback.
+
+class PlayerView(discord.ui.View):
+    """Buttons for the live recitation player. Persistent
+    custom_ids, so a tap after a restart reaches the callback —
+    which then says plainly that the recitation has ended.
+    Auth-checked to the two people, same as every command."""
+
+    def __init__(self, paused: bool = False, disabled: bool = False):
+        super().__init__(timeout=None)
+        buttons = [
+            ("play" if paused else "pause", "keepsake_player:pause", 0),
+            ("next", "keepsake_player:next", 0),
+            ("stop", "keepsake_player:stop", 0),
+            ("volume −", "keepsake_player:vol_down", 1),
+            ("volume +", "keepsake_player:vol_up", 1),
+        ]
+        for label, custom_id, row in buttons:
+            button = discord.ui.Button(
+                label=label, style=discord.ButtonStyle.secondary,
+                custom_id=custom_id, row=row, disabled=disabled)
+            action = custom_id.split(":", 1)[1]
+            button.callback = (
+                lambda interaction, a=action: _player_button(interaction, a))
+            self.add_item(button)
+
+
+async def _player_button(interaction: discord.Interaction, action: str):
+    if not is_authorized(interaction.user.id):
+        await _deny_interaction(
+            interaction, "Keepsake is private to its two people.")
+        return
+    guild_id = interaction.guild_id
+    session = voice_sessions.get(guild_id) if guild_id else None
+    if session is None or session.get("ended"):
+        await interaction.response.send_message(
+            embed=message_embed("that recitation has ended."),
+            ephemeral=True)
+        try:
+            await interaction.message.edit(view=PlayerView(disabled=True))
+        except Exception:
+            pass
+        return
+    # Acknowledge without a new message; the player edit itself
+    # is the feedback (label flips, volume % changes).
+    await interaction.response.defer()
+    if action == "pause":
+        if not voice_pause(guild_id):
+            voice_resume(guild_id)
+    elif action == "next":
+        voice_skip(guild_id)
+    elif action == "stop":
+        voice_stop(guild_id)
+    elif action in ("vol_down", "vol_up"):
+        delta = -logic.VOLUME_STEP if action == "vol_down" else logic.VOLUME_STEP
+        voice_set_volume(guild_id, logic.volume_step(
+            session.get("volume", 100), delta))
+
+
+def _player_embed(session: dict, word_index: int | None = None,
+                  final: str | None = None) -> discord.Embed:
+    """The player message's embed for the session's current ayah,
+    or its final form ("finished — Al-Mulk · 30 ayahs")."""
+    if final is not None:
+        return keepsake_embed(final, "")
+    item = session.get("current_item") or {}
+    key = item.get("key") or session.get("current") or ""
+    arabic = logic.render_underlined_arabic(
+        item.get("words") or [], word_index, item.get("arabic", ""))
+    body = logic.format_player_body(
+        arabic=arabic,
+        translation=item.get("translation", ""),
+        translation_name=session.get("translation_name", ""),
+        label=session.get("label", ""),
+        position=session.get("position", 0),
+        total=session.get("total", 0),
+        reciter=session.get("reciter", ""),
+        volume=session.get("volume", 100),
+        paused=bool(session.get("paused")),
+    )
+    return keepsake_embed(f"now reciting — {key}", body)
+
+
+def _player_signature(session: dict, embed: discord.Embed,
+                      disabled: bool) -> str:
+    return "\n".join([
+        embed.title or "", embed.description or "",
+        f"paused={bool(session.get('paused'))}",
+        f"volume={session.get('volume', 100)}",
+        f"disabled={disabled}",
+    ])
+
+
+async def _player_edit(session: dict, force: bool = False,
+                       final: str | None = None) -> None:
+    """Edit the player message if the throttle allows it now.
+    Never raises into playback: 429 backs off, a deleted message
+    just ends the live updates."""
+    message = session.get("player_message")
+    if message is None:
+        return
+    disabled = final is not None
+    word_index = session.get("word_index")
+    embed = _player_embed(session, word_index, final=final)
+    signature = _player_signature(session, embed, disabled)
+    throttle = session.setdefault("throttle", logic.EditThrottle())
+    if throttle.offer(signature, time.monotonic(), force=force) is None:
+        session["pending_final"] = final
+        return
+    session["pending_final"] = None
+    try:
+        await message.edit(
+            embed=embed,
+            view=PlayerView(paused=bool(session.get("paused")),
+                            disabled=disabled))
+        throttle.mark_sent(signature, time.monotonic())
+    except discord.HTTPException as exc:
+        if exc.status == 429:
+            throttle.mark_rate_limited(
+                time.monotonic(), getattr(exc, "retry_after", 2.0) or 2.0)
+            session["pending_final"] = final
+        elif exc.status == 404:
+            session["player_message"] = None
+        else:
+            logger.exception("Voice: player edit failed")
+    except Exception:
+        logger.exception("Voice: player edit failed")
+
+
+def _schedule_player_edit(session: dict, force: bool = False,
+                          final: str | None = None) -> None:
+    loop = session.get("loop")
+    if loop is None or loop.is_closed():
+        return
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    if running is loop:
+        loop.create_task(_player_edit(session, force=force, final=final))
+    else:
+        asyncio.run_coroutine_threadsafe(
+            _player_edit(session, force=force, final=final), loop)
+
+
+def _cancel_highlight(session: dict) -> None:
+    task = session.pop("highlight_task", None)
+    if task is not None and not task.done():
+        task.cancel()
+
+
+async def _highlight_loop(guild_id: int, generation: str, key: str) -> None:
+    """Move the underline word by word while one ayah plays.
+    Pausing freezes the clock, so the rendered text stops
+    changing and the throttle sends nothing."""
+    try:
+        while True:
+            session = voice_sessions.get(guild_id)
+            if (session is None or session.get("stopped")
+                    or session.get("gen") != generation
+                    or session.get("current") != key):
+                return
+            clock = session.get("clock")
+            timings = session.get("timings") or []
+            if clock is not None and timings:
+                index = logic.word_index_at(
+                    timings, clock.elapsed(time.monotonic()))
+                if index != session.get("word_index"):
+                    session["word_index"] = index
+                    await _player_edit(session)
+                else:
+                    # Flush a coalesced edit once its interval passes.
+                    throttle = session.get("throttle")
+                    if throttle is not None and throttle.due(
+                            time.monotonic()) is not None:
+                        await _player_edit(session, force=True)
+            await asyncio.sleep(0.35)
+    except asyncio.CancelledError:
+        return
+    except Exception:
+        logger.exception("Voice: highlight loop failed")
+
+
+async def _end_player_now(session: dict, final: str) -> None:
+    """_end_player for async callers: the final edit lands before
+    returning, not a tick later."""
+    if session.get("ended"):
+        return
+    session["ended"] = True
+    _cancel_highlight(session)
+    await _player_edit(session, force=True, final=final)
+
+
+def _end_player(session: dict, final: str) -> None:
+    """Final player edit (finished / stopped / left), buttons
+    disabled, no edit spam after. Once only."""
+    if session.get("ended"):
+        return
+    session["ended"] = True
+    _cancel_highlight(session)
+    _schedule_player_edit(session, force=True, final=final)
+
+
 def _voice_after(guild_id: int, generation: str, error=None) -> None:
     """Called by discord.py (from the voice thread) when one ayah
     finishes — schedule the next one on the bot loop. Ignored
@@ -6960,64 +7232,85 @@ def _voice_after(guild_id: int, generation: str, error=None) -> None:
 
 
 async def _voice_play_next(guild_id: int) -> None:
-    """Play the next ayah in this guild's recitation queue. When
-    the queue runs out, say so in the text channel and stop. When
-    nothing at all would play (every ayah's audio failed to load),
-    say that plainly instead of claiming it finished."""
+    """Play the next ayah in this guild's recitation queue and
+    point the live player at it. When the queue runs out, the
+    player becomes its final "finished" form. When nothing at
+    all would play (every ayah's audio failed to load), say that
+    plainly instead of claiming it finished."""
     session = voice_sessions.get(guild_id)
     if session is None or session.get("stopped"):
         return
     vc = session.get("voice_client")
     if vc is None or not vc.is_connected():
+        _cancel_highlight(session)
+        if session.get("player_message") is not None:
+            await _end_player_now(session, "voice dropped — run /quran recite again")
+        else:
+            channel = session.get("text_channel")
+            if channel is not None:
+                try:
+                    await channel.send(embed=message_embed(
+                        "voice dropped — run /quran recite again when you're ready."))
+                except Exception:
+                    pass
         voice_sessions.pop(guild_id, None)
-        channel = session.get("text_channel")
-        if channel is not None and not session.get("stopped"):
-            try:
-                await channel.send(embed=message_embed(
-                    "voice dropped — run /quran recite again when you're ready."))
-            except Exception:
-                pass
         return
     if vc.is_playing() or (hasattr(vc, "is_paused") and vc.is_paused()):
         return
     queue = session.get("queue") or []
     if not queue:
         session["current"] = None
-        channel = session.get("text_channel")
-        if channel is not None:
-            try:
-                if not session.get("played") and session.get("skipped", 0) > 0:
-                    await channel.send(
-                        embed=message_embed(
-                            "I could not play that recitation — the audio would not load. Try again."
-                        )
-                    )
-                else:
-                    await channel.send(
-                        embed=keepsake_embed(
+        session["current_item"] = None
+        _cancel_highlight(session)
+        total = session.get("total", 0)
+        if not session.get("played") and session.get("skipped", 0) > 0:
+            final = "could not play that recitation — the audio would not load"
+        else:
+            final = (f"finished — {session.get('surah_name', '')} · "
+                     f"{total} ayah{'s' if total != 1 else ''}")
+        if session.get("player_message") is not None:
+            await _end_player_now(session, final)
+        else:
+            channel = session.get("text_channel")
+            if channel is not None:
+                try:
+                    if final.startswith("could not"):
+                        await channel.send(embed=message_embed(
+                            "I could not play that recitation — the audio "
+                            "would not load. Try again."))
+                    else:
+                        await channel.send(embed=keepsake_embed(
                             "finished",
-                            f"that was {session.get('label', 'the recitation')}.",
-                        )
-                    )
-            except Exception:
-                pass
+                            f"that was {session.get('label', 'the recitation')}."))
+                except Exception:
+                    pass
+            session["ended"] = True
         _schedule_voice_idle_leave(guild_id, VOICE_IDLE_LEAVE_SECONDS)
         return
     if not session.get("dave_checked"):
         session["dave_checked"] = True
         if not await _wait_dave_ready(vc):
-            channel = session.get("text_channel")
-            if channel is not None:
-                try:
-                    await channel.send(embed=message_embed(
-                        "voice isn't ready right now — leave and rejoin, "
-                        "then run /quran recite again."))
-                except Exception:
-                    pass
+            if session.get("player_message") is not None:
+                await _end_player_now(session, "voice isn't ready right now — "
+                                     "leave and rejoin, then recite again")
+            else:
+                channel = session.get("text_channel")
+                if channel is not None:
+                    try:
+                        await channel.send(embed=message_embed(
+                            "voice isn't ready right now — leave and rejoin, "
+                            "then run /quran recite again."))
+                    except Exception:
+                        pass
             voice_sessions.pop(guild_id, None)
             return
-    key, url = queue.pop(0)
+    item = queue.pop(0)
+    key, url = item["key"], item["url"]
     session["current"] = key
+    session["current_item"] = item
+    session["position"] = session.get("position", 0) + 1
+    session["paused"] = False
+    session["word_index"] = 0 if item.get("words") else None
     # Download and validate first: a silent stream must become a
     # skipped ayah with a log line, never a speaking ring with
     # no sound.
@@ -7030,14 +7323,25 @@ async def _voice_play_next(guild_id: int) -> None:
     _cleanup_temp(session.get("temp_path"))
     session["temp_path"] = path
     try:
-        source = make_ffmpeg_source(path)
+        raw_source = make_ffmpeg_source(path)
+        source = discord.PCMVolumeTransformer(
+            raw_source, volume=session.get("volume", 100) / 100.0)
     except Exception:
         logger.exception("Voice: source failed for %s", key)
         session["skipped"] = session.get("skipped", 0) + 1
         session["current"] = None
         await _voice_play_next(guild_id)
         return
+    session["source"] = source
+    # Word timing: real Quran.com segments when they line up with
+    # the words, otherwise estimated from the file's duration.
+    duration = None
+    if not item.get("segments") or len(item["segments"]) != len(item.get("words") or []):
+        duration = await probe_ayah_duration(path)
+    session["timings"] = logic.word_timings_for(
+        item.get("words") or [], duration, item.get("segments"))
     generation = session.get("gen", "")
+    clock = session.setdefault("clock", logic.PlaybackClock())
     try:
         vc.play(source, after=lambda error: _voice_after(guild_id, generation, error))
     except Exception:
@@ -7048,7 +7352,13 @@ async def _voice_play_next(guild_id: int) -> None:
         await _voice_play_next(guild_id)
         return
     session["played"] = True
-
+    clock.start(time.monotonic())
+    await _player_edit(session, force=True)
+    _cancel_highlight(session)
+    loop = session.get("loop")
+    if loop is not None and not loop.is_closed():
+        session["highlight_task"] = loop.create_task(
+            _highlight_loop(guild_id, generation, key))
 
 def voice_stop(guild_id: int) -> bool:
     """Stop the recitation, stay in the voice channel. Returns
@@ -7059,6 +7369,9 @@ def voice_stop(guild_id: int) -> bool:
     session["stopped"] = True
     session["queue"] = []
     session["current"] = None
+    _cancel_highlight(session)
+    if session.get("player_message") is not None:
+        _end_player(session, f"stopped — {session.get('label', 'recitation')}")
     _cleanup_temp(session.pop("temp_path", None))
     vc = session.get("voice_client")
     if vc is not None and (vc.is_playing()
@@ -7078,6 +7391,11 @@ def voice_pause(guild_id: int) -> bool:
     if vc is None or not vc.is_playing():
         return False
     vc.pause()
+    session["paused"] = True
+    clock = session.get("clock")
+    if clock is not None:
+        clock.pause(time.monotonic())
+    _schedule_player_edit(session, force=True)
     return True
 
 
@@ -7087,7 +7405,52 @@ def voice_resume(guild_id: int) -> bool:
     if vc is None or not (hasattr(vc, "is_paused") and vc.is_paused()):
         return False
     vc.resume()
+    session["paused"] = False
+    clock = session.get("clock")
+    if clock is not None:
+        clock.resume(time.monotonic())
+    _schedule_player_edit(session, force=True)
     return True
+
+
+def voice_skip(guild_id: int) -> bool:
+    """Next ayah: stop the current one; its after-callback
+    advances the queue. Works while paused too."""
+    session = voice_sessions.get(guild_id)
+    vc = session.get("voice_client") if session else None
+    if vc is None or session.get("stopped") or session.get("ended"):
+        return False
+    if not (vc.is_playing()
+            or (hasattr(vc, "is_paused") and vc.is_paused())):
+        return False
+    _cancel_highlight(session)
+    try:
+        vc.stop()
+    except Exception:
+        return False
+    return True
+
+
+def voice_set_volume(guild_id: int, volume) -> int:
+    """Set recitation volume (0–150%): live on the playing ayah,
+    on following ayahs, shown on the player, and saved as the
+    default for next time. Returns the clamped volume."""
+    volume = logic.clamp_volume(volume)
+    state = load_quran()
+    state["volume"] = volume
+    save_quran(state)
+    session = voice_sessions.get(guild_id)
+    if session is not None:
+        session["volume"] = volume
+        source = session.get("source")
+        if source is not None:
+            try:
+                source.volume = volume / 100.0
+            except Exception:
+                pass
+        if not session.get("ended"):
+            _schedule_player_edit(session, force=True)
+    return volume
 
 
 def voice_now(guild_id: int) -> tuple[str, str] | None:
@@ -7095,8 +7458,11 @@ def voice_now(guild_id: int) -> tuple[str, str] | None:
     if not session or not session.get("current"):
         return None
     left = len(session.get("queue") or [])
+    state = "paused" if session.get("paused") else "playing"
     return (f"now reciting — {session['current']}",
-            f"{session.get('label', '')} · {session.get('reciter', '')}"
+            f"{session.get('label', '')} · {session.get('reciter', '')} · "
+            f"ayah {session.get('position', 0)} of {session.get('total', 0)} · "
+            f"volume {session.get('volume', 100)}% · {state}"
             + (f" · {left} ayahs left" if left else ""))
 
 
@@ -7146,6 +7512,11 @@ async def voice_leave(guild_id: int, guild=None) -> bool:
     not in one."""
     _cancel_voice_idle_leave(guild_id)
     session = voice_sessions.pop(guild_id, None)
+    if session is not None:
+        _cancel_highlight(session)
+        if session.get("player_message") is not None:
+            _end_player(session, f"left voice — {session.get('label', 'recitation')}")
+        _cleanup_temp(session.pop("temp_path", None))
     vc = session.get("voice_client") if session else None
     if vc is None and guild is not None:
         vc = getattr(guild, "voice_client", None)
@@ -7160,36 +7531,50 @@ async def voice_leave(guild_id: int, guild=None) -> bool:
     return True
 
 
-async def voice_recite(guild, member, text_channel, surah_text, from_ayah, to_ayah, state) -> tuple[str | None, str]:
-    """Join (if needed) and start reciting a range. Returns
-    (title, body), or (None, plain error) when it cannot start.
+async def voice_recite(guild, member, text_channel, surah_text, from_ayah,
+                       to_ayah, state, player_sender=None):
+    """Join (if needed) and start reciting a range with the live
+    player. Returns (title, body, player_sent), or (None, plain
+    error, False) when it cannot start. player_sender(embed,
+    view) sends the player message and returns it — slash passes
+    its followup, prefix the channel; default is the text
+    channel. When the player could not be sent, player_sent is
+    False and the caller sends the plain title/body instead.
     Starting a new recitation stops any old one. One start at a
     time per guild — a second tap while the first is loading
     gets a plain wait message instead of double-play."""
     lock = _voice_locks.setdefault(guild.id, asyncio.Lock())
     if lock.locked():
-        return None, "one moment — already starting a recitation."
+        return None, "one moment — already starting a recitation.", False
     async with lock:
         return await _voice_recite_locked(
-            guild, member, text_channel, surah_text, from_ayah, to_ayah, state)
+            guild, member, text_channel, surah_text, from_ayah,
+            to_ayah, state, player_sender)
 
 
-async def _voice_recite_locked(guild, member, text_channel, surah_text, from_ayah, to_ayah, state) -> tuple[str | None, str]:
+async def _voice_recite_locked(guild, member, text_channel, surah_text,
+                               from_ayah, to_ayah, state, player_sender=None):
+    tid = state.get("translation_id", 20)
     queue, error = await fetch_quran_recitation(
-        surah_text, from_ayah, to_ayah, state.get("reciter_id", 1)
+        surah_text, from_ayah, to_ayah, state.get("reciter_id", 1), tid
     )
     if error is not None:
-        return None, error
+        return None, error, False
     vc, join_error = await voice_join(member, guild)
     if join_error is not None:
-        return None, join_error
+        return None, join_error, False
     chapter = logic.quran_chapter_by_name(surah_text)
-    label = f"{chapter['name_simple']} {queue[0][0]}–{queue[-1][0]}"
+    label = f"{chapter['name_simple']} {queue[0]['key']}–{queue[-1]['key']}"
     old = voice_sessions.get(guild.id)
     if old is not None:
         old["stopped"] = True
+        _cancel_highlight(old)
+        if old.get("player_message") is not None:
+            _end_player(old, f"stopped — {old.get('label', 'recitation')}")
         old_vc = old.get("voice_client")
-        if old_vc is not None and old_vc.is_playing():
+        if old_vc is not None and (old_vc.is_playing()
+                                   or (hasattr(old_vc, "is_paused")
+                                       and old_vc.is_paused())):
             # Stop the old ayah first — even when it is the same
             # voice client — or _voice_play_next sees something
             # still playing and the new recitation never starts.
@@ -7200,28 +7585,69 @@ async def _voice_recite_locked(guild, member, text_channel, surah_text, from_aya
         loop = asyncio.get_running_loop()
     except RuntimeError:
         loop = None
-    voice_sessions[guild.id] = {
+    reciter = logic.QURAN_RECITERS.get(state.get("reciter_id", 1), "Reciter")
+    session = {
         "voice_client": vc,
         "queue": list(queue),
         "current": None,
+        "current_item": None,
+        "position": 0,
+        "total": len(queue),
         "text_channel": text_channel,
         "label": label,
+        "surah_name": chapter["name_simple"],
         "loop": loop,
         "gen": uuid.uuid4().hex,
         "stopped": False,
+        "ended": False,
         "played": False,
         "skipped": 0,
-        "reciter": logic.QURAN_RECITERS.get(state.get("reciter_id", 1), ""),
+        "paused": False,
+        "volume": logic.clamp_volume(state.get("volume", 100)),
+        "reciter": reciter,
+        "translation_name": logic.QURAN_TRANSLATIONS_EN.get(
+            tid, "Saheeh International"),
+        "player_message": None,
+        "clock": logic.PlaybackClock(),
+        "throttle": logic.EditThrottle(),
+        "word_index": None,
+        "timings": [],
+        "source": None,
     }
+    voice_sessions[guild.id] = session
     _cancel_voice_idle_leave(guild.id)
-    reciter = logic.QURAN_RECITERS.get(state.get("reciter_id", 1), "Reciter")
+    # The player message goes up first (first ayah, first word
+    # underlined), then playback starts and edits it live.
+    session["current"] = queue[0]["key"]
+    session["current_item"] = queue[0]
+    session["position"] = 1
+    session["word_index"] = 0 if queue[0].get("words") else None
+    player_sent = False
+    send = player_sender or (
+        lambda embed, view: text_channel.send(embed=embed, view=view))
+    try:
+        message = await send(_player_embed(session, session["word_index"]),
+                             PlayerView())
+        if message is not None:
+            session["player_message"] = message
+            player_sent = True
+            session["throttle"].mark_sent(
+                _player_signature(
+                    session, _player_embed(session, session["word_index"]),
+                    False),
+                time.monotonic())
+    except Exception:
+        logger.exception("Voice: player message failed to send")
+    # Playback re-pops the first ayah itself; reset the preview.
+    session["current"] = None
+    session["current_item"] = None
+    session["position"] = 0
     await _voice_play_next(guild.id)
     return (
-        f"now reciting — {queue[0][0]}",
-        f"{label} · {len(queue)} ayahs · {reciter}\n\n"
-        "/quran pause (again to resume) · /quran stop · /quran leave",
+        f"now reciting — {queue[0]['key']}",
+        f"{label} · {len(queue)} ayahs · {reciter}",
+        player_sent,
     )
-
 
 quran_group = app_commands.Group(name="quran", description="The Quran, from Quran.com")
 
@@ -7389,13 +7815,25 @@ async def quran_translations_slash(interaction: discord.Interaction):
     )
 
 
-@quran_group.command(name="reciter", description="Set the reciter for Quran audio")
-@app_commands.describe(name="Reciter name, e.g. Afasy")
-async def quran_reciter_slash(interaction: discord.Interaction, name: str):
+@quran_group.command(name="reciter", description="Set the reciter, or list them")
+@app_commands.describe(name="Reciter name, e.g. Afasy — blank to list them")
+async def quran_reciter_slash(interaction: discord.Interaction,
+                              name: str | None = None):
     state = load_quran()
+    if not name:
+        lines = [f"{rid} — {rname}" for rid, rname in logic.QURAN_RECITERS.items()]
+        current = logic.QURAN_RECITERS.get(state.get("reciter_id", 1), "")
+        await interaction.response.send_message(
+            embed=keepsake_embed(
+                "reciters",
+                "\n".join(lines)
+                + f"\n\nyours: {current}. Change it with /quran reciter <name>.",
+            ),
+        )
+        return
     if not logic.set_quran_reciter(state, name):
         await interaction.response.send_message(
-            embed=message_embed("No reciter by that name. Try /quran reciters."),
+            embed=message_embed("No reciter by that name. Run /quran reciter to list them."),
             ephemeral=True,
         )
         return
@@ -7403,20 +7841,6 @@ async def quran_reciter_slash(interaction: discord.Interaction, name: str):
     rid = state.get("reciter_id", 1)
     await interaction.response.send_message(
         embed=message_embed(f"Reciter is now {logic.QURAN_RECITERS[rid]}."),
-    )
-
-
-@quran_group.command(name="reciters", description="The reciters the bot can use")
-async def quran_reciters_slash(interaction: discord.Interaction):
-    lines = [
-        f"{rid} — {name}" for rid, name in logic.QURAN_RECITERS.items()
-    ]
-    await interaction.response.send_message(
-        embed=keepsake_embed(
-            "reciters",
-            "\n".join(lines)
-            + "\n\nChange yours with /quran reciter <name>.",
-        ),
     )
 
 
@@ -7567,7 +7991,7 @@ async def quran_recite_slash(
         )
         return
     await interaction.response.defer()
-    title, body = await voice_recite(
+    title, body, player_sent = await voice_recite(
         interaction.guild,
         interaction.user,
         interaction.channel,
@@ -7575,11 +7999,14 @@ async def quran_recite_slash(
         from_ayah,
         to_ayah,
         load_quran(),
+        player_sender=lambda embed, view: interaction.followup.send(
+            embed=embed, view=view),
     )
     if title is None:
         await interaction.followup.send(embed=message_embed(body), ephemeral=True)
         return
-    await interaction.followup.send(embed=keepsake_embed(title, body))
+    if not player_sent:
+        await interaction.followup.send(embed=keepsake_embed(title, body))
 
 
 @quran_group.command(name="stop", description="Stop the recitation, stay in the voice channel")
@@ -7639,6 +8066,24 @@ async def quran_now_slash(interaction: discord.Interaction):
     await interaction.response.send_message(embed=keepsake_embed(now[0], now[1]))
 
 
+@quran_group.command(name="volume", description="Recitation volume, 0 to 150")
+@app_commands.describe(level="Volume percent, 0 to 150 — blank to see it")
+async def quran_volume_slash(interaction: discord.Interaction,
+                             level: int | None = None):
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            embed=message_embed("Run this inside your server."), ephemeral=True)
+        return
+    if level is None:
+        current = logic.clamp_volume(load_quran().get("volume", 100))
+        await interaction.response.send_message(
+            embed=message_embed(f"volume is {current}%."), ephemeral=True)
+        return
+    volume = voice_set_volume(interaction.guild.id, level)
+    await interaction.response.send_message(
+        embed=message_embed(f"volume {volume}%."))
+
+
 bot.tree.add_command(quran_group)
 
 
@@ -7670,7 +8115,7 @@ async def quran_prefix(ctx: commands.Context, *args: str):
             ",quran tafsir 2:152, ,quran words 2:152, ,quran info 36, "
             ",quran daily, ,quran bookmark 2:152, ,quran bookmarks, "
             ",quran plan, ,quran translations, ,quran join, "
-            ",quran recite 36, ,quran pause, ,quran resume, ,quran now, ,quran stop, or ,quran leave."
+            ",quran recite 36, ,quran pause, ,quran resume, ,quran volume 80, ,quran now, ,quran stop, or ,quran leave."
         ))
         return
     sub = args[0].lower()
@@ -7753,9 +8198,13 @@ async def quran_prefix(ctx: commands.Context, *args: str):
             return
         from_ayah = int(rest[1]) if len(rest) > 1 and rest[1].isdigit() else None
         to_ayah = int(rest[2]) if len(rest) > 2 and rest[2].isdigit() else None
-        await _send(await voice_recite(
+        title, body, player_sent = await voice_recite(
             ctx.guild, ctx.author, ctx.channel, rest[0], from_ayah, to_ayah, state
-        ))
+        )
+        if title is None:
+            await ctx.send(embed=message_embed(body))
+        elif not player_sent:
+            await ctx.send(embed=keepsake_embed(title, body))
     elif sub == "pause":
         if ctx.guild is not None and voice_pause(ctx.guild.id):
             await ctx.send(embed=message_embed("paused."))
@@ -7772,6 +8221,18 @@ async def quran_prefix(ctx: commands.Context, *args: str):
             await ctx.send(embed=message_embed("nothing is reciting right now."))
         else:
             await ctx.send(embed=keepsake_embed(now[0], now[1]))
+    elif sub == "volume":
+        if ctx.guild is None:
+            await ctx.send(embed=message_embed("Run this inside your server."))
+            return
+        if rest and rest[0].lstrip("-").isdigit():
+            volume = voice_set_volume(ctx.guild.id, int(rest[0]))
+            await ctx.send(embed=message_embed(f"volume {volume}%."))
+        elif rest:
+            await ctx.send(embed=message_embed("Volume is a number, 0 to 150."))
+        else:
+            current = logic.clamp_volume(load_quran().get("volume", 100))
+            await ctx.send(embed=message_embed(f"volume is {current}%."))
     elif sub == "stop":
         if ctx.guild is None:
             await ctx.send(embed=message_embed("Run this inside your server."))
@@ -7854,7 +8315,7 @@ async def quran_prefix(ctx: commands.Context, *args: str):
             ",quran tafsir 2:152, ,quran words 2:152, ,quran info 36, "
             ",quran daily, ,quran bookmark 2:152, ,quran bookmarks, "
             ",quran plan, ,quran translations, ,quran join, "
-            ",quran recite 36, ,quran pause, ,quran resume, ,quran now, ,quran stop, or ,quran leave."
+            ",quran recite 36, ,quran pause, ,quran resume, ,quran volume 80, ,quran now, ,quran stop, or ,quran leave."
         ))
 
 

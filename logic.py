@@ -2378,11 +2378,19 @@ def parse_quran_verse(payload: dict | None, translation_id: int = 20) -> dict | 
         surah, ayah = (int(x) for x in key.split(":"))
     except ValueError:
         return None
+    words = []
+    for w in verse.get("words") or []:
+        if not isinstance(w, dict) or w.get("char_type_name") != "word":
+            continue
+        text = (w.get("text_uthmani") or w.get("text") or "").strip()
+        if text:
+            words.append(text)
     return {
         "key": key,
         "surah": surah,
         "ayah": ayah,
         "arabic": (verse.get("text_uthmani") or "").strip(),
+        "words": words,
         "transliteration": transliteration,
         "translation": translation,
         "juz": verse.get("juz_number"),
@@ -2623,6 +2631,7 @@ def new_quran() -> dict:
         "tafsir_id": 169,
         "bookmarks": [],
         "plan_start": None,
+        "volume": 100,
     }
 
 
@@ -3193,15 +3202,15 @@ HELP_CATEGORIES = [
             ("quran daily", "today's verse, the same one for both of you"),
             ("quran translation", "set the translation, Saheeh International is the default"),
             ("quran translations", "the translations the bot can use"),
-            ("quran reciter", "set the reciter for audio"),
-            ("quran reciters", "the reciters the bot can use"),
+            ("quran reciter", "set the reciter for audio, blank to list them"),
             ("quran bookmark", "save a verse to return to"),
             ("quran bookmarks", "your saved verses"),
             ("quran unbookmark", "remove a saved verse"),
             ("quran plan", "Quran in a Month: one juz a day for 30 days"),
             ("quran join", "join the voice channel you are in"),
-            ("quran recite", "recite a surah in voice, ayah by ayah"),
+            ("quran recite", "recite a surah in voice, with a live player"),
             ("quran pause", "pause the recitation, again to resume"),
+            ("quran volume", "recitation volume, 0 to 150"),
             ("quran now", "what is reciting right now"),
             ("quran stop", "stop the recitation, stay in the channel"),
             ("quran leave", "leave the voice channel"),
@@ -3464,3 +3473,276 @@ def voice_permissions_ok(connect: bool, speak: bool) -> bool:
     """True when the bot may join a voice channel and speak in it.
     Both are needed — joining without Speak means silence."""
     return bool(connect) and bool(speak)
+
+
+# ---------------------------------------------------------------- recitation player
+#
+# The live player message: current ayah, Arabic with the word
+# being recited underlined, English translation under it, and
+# pause / next / stop / volume buttons (bot.py owns the message).
+#
+# Word timing: Quran.com's chapter-recitation endpoint carries
+# real per-word segments for most reciters — including Yasser
+# Al-Dosari (chapter reciter 97), whose verse audio itself comes
+# from everyayah.com; the segment span matches the everyayah
+# verse file to ~100ms. Mohamed al-Tablawi (11) has no chapter
+# recitation there, and a segments fetch can fail, so those fall
+# back to an estimate: the downloaded mp3's duration spread over
+# the words weighted by word length. Estimated timing is close
+# enough to follow along, not exact — the README says so plainly.
+
+# Our reciter id -> Quran.com chapter-reciter id (for word
+# segments). 11 (Tablawi) is absent on purpose: no timings there.
+CHAPTER_RECITER_IDS = {
+    1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9,
+    10: 10, 12: 12, 13: 97,
+}
+
+VOLUME_MIN = 0
+VOLUME_MAX = 150
+VOLUME_STEP = 10
+PLAYER_EDIT_MIN_INTERVAL = 1.2  # seconds between live edits
+
+
+def clamp_volume(value) -> int:
+    """Volume percent, clamped to 0–150. Junk becomes 100."""
+    try:
+        volume = int(round(float(value)))
+    except (TypeError, ValueError):
+        return 100
+    return max(VOLUME_MIN, min(VOLUME_MAX, volume))
+
+
+def volume_step(current, delta) -> int:
+    """One button tap: ±10%, clamped."""
+    return clamp_volume(clamp_volume(current) + int(delta))
+
+
+def parse_word_segments(payload: dict | None) -> dict:
+    """Chapter-recitation payload -> {verse_key: [(start, end)]}
+    in seconds, rebased so each ayah starts at 0 (the API's
+    segments are chapter-file timestamps; timestamp_from is where
+    the ayah starts in that file). Verses with no segments are
+    left out — the caller estimates those instead."""
+    out = {}
+    if not isinstance(payload, dict):
+        return out
+    audio_file = payload.get("audio_file")
+    if not isinstance(audio_file, dict):
+        return out
+    for entry in audio_file.get("timestamps") or []:
+        if not isinstance(entry, dict):
+            continue
+        key = entry.get("verse_key")
+        segments = entry.get("segments") or []
+        if not key or not segments:
+            continue
+        try:
+            base = float(entry.get("timestamp_from") or 0)
+        except (TypeError, ValueError):
+            base = 0.0
+        parsed = []
+        for seg in segments:
+            try:
+                _pos, start, end = seg[0], float(seg[1]), float(seg[2])
+            except (TypeError, ValueError, IndexError):
+                parsed = []
+                break
+            parsed.append((max(0.0, (start - base) / 1000.0),
+                           max(0.0, (end - base) / 1000.0)))
+        if parsed:
+            out[key] = parsed
+    return out
+
+
+def estimate_word_timings(words: list, duration: float | None,
+                          lead_in: float = 0.15) -> list:
+    """Spread an ayah's audio duration over its words, weighted
+    by letter count (longer words take longer to recite), after a
+    small lead-in for the breath before the first word. Used only
+    when real segments are unavailable. Returns [(start, end)]
+    in seconds, one per word."""
+    words = [str(w) for w in (words or [])]
+    if not words:
+        return []
+    if not duration or duration <= 0:
+        duration = max(2.0, len(words) * 0.8)
+    usable = max(0.5, duration * 0.98 - lead_in)
+    weights = [max(1, sum(1 for ch in w if ch.isalpha())) for w in words]
+    total = float(sum(weights))
+    timings = []
+    at = lead_in
+    for weight in weights:
+        span = usable * weight / total
+        timings.append((at, at + span))
+        at += span
+    return timings
+
+
+def word_timings_for(words: list, duration: float | None,
+                     segments: list | None) -> list:
+    """Real segments when they line up with the word list,
+    otherwise the duration estimate. A segment count that does
+    not match the words would underline the wrong word, so it is
+    never used."""
+    words = list(words or [])
+    if segments and len(segments) == len(words):
+        return [(float(s), float(e)) for s, e in segments]
+    return estimate_word_timings(words, duration)
+
+
+def word_index_at(timings: list, elapsed: float) -> int | None:
+    """Which word is being recited `elapsed` seconds in: the last
+    word whose start has passed. None when there are no timings.
+    Before the first word starts, the first word is underlined so
+    there is always somewhere to look."""
+    if not timings:
+        return None
+    index = 0
+    for i, (start, _end) in enumerate(timings):
+        if elapsed >= start:
+            index = i
+        else:
+            break
+    return index
+
+
+def render_underlined_arabic(words: list, index: int | None,
+                             fallback: str = "") -> str:
+    """The ayah's Arabic words with the current one underlined
+    (__word__) so they can follow along. RTL text is joined in
+    logical order exactly as Quran.com returns it; only the
+    underline markers are added. No words -> the plain ayah text."""
+    words = [str(w) for w in (words or []) if str(w).strip()]
+    if not words:
+        return (fallback or "").strip()
+    parts = []
+    for i, word in enumerate(words):
+        parts.append(f"__{word}__" if i == index else word)
+    return " ".join(parts)
+
+
+class PlaybackClock:
+    """Elapsed recitation time for one ayah, excluding paused
+    time, so the underline freezes on pause and picks up where
+    it left off on resume. All times are caller-supplied
+    monotonic seconds — pure and testable."""
+
+    def __init__(self):
+        self._started_at = None
+        self._paused_at = None
+        self._banked = 0.0
+
+    def start(self, now: float) -> None:
+        self._started_at = now
+        self._paused_at = None
+        self._banked = 0.0
+
+    def pause(self, now: float) -> None:
+        if self._started_at is not None and self._paused_at is None:
+            self._paused_at = now
+
+    def resume(self, now: float) -> None:
+        if self._paused_at is not None:
+            self._banked += now - self._paused_at
+            self._paused_at = None
+
+    @property
+    def paused(self) -> bool:
+        return self._paused_at is not None
+
+    def elapsed(self, now: float) -> float:
+        if self._started_at is None:
+            return 0.0
+        end = self._paused_at if self._paused_at is not None else now
+        return max(0.0, end - self._started_at - self._banked)
+
+
+class EditThrottle:
+    """Coalesces live player edits inside Discord's rate limits:
+    at most one edit per min_interval, unchanged text is never
+    re-sent, and a 429 backs off instead of crashing playback.
+    offer() returns the text to send now, or None to wait;
+    due() returns a coalesced pending text once the interval
+    has passed."""
+
+    def __init__(self, min_interval: float = PLAYER_EDIT_MIN_INTERVAL):
+        self.min_interval = float(min_interval)
+        self._last_sent_at = None
+        self._last_text = None
+        self._pending = None
+        self._backoff_until = 0.0
+
+    def offer(self, text: str, now: float, force: bool = False):
+        if text == self._last_text:
+            self._pending = None
+            return None
+        if now < self._backoff_until and not force:
+            self._pending = text
+            return None
+        if (not force and self._last_sent_at is not None
+                and now - self._last_sent_at < self.min_interval):
+            self._pending = text
+            return None
+        self._pending = None
+        return text
+
+    def due(self, now: float):
+        if self._pending is None or self._pending == self._last_text:
+            self._pending = None
+            return None
+        if now < self._backoff_until:
+            return None
+        if (self._last_sent_at is not None
+                and now - self._last_sent_at < self.min_interval):
+            return None
+        text, self._pending = self._pending, None
+        return text
+
+    def mark_sent(self, text: str, now: float) -> None:
+        self._last_text = text
+        self._last_sent_at = now
+        if self._pending == text:
+            self._pending = None
+
+    def mark_rate_limited(self, now: float, retry_after: float = 2.0) -> None:
+        try:
+            wait = float(retry_after)
+        except (TypeError, ValueError):
+            wait = 2.0
+        self._backoff_until = now + max(0.5, wait)
+
+
+def format_player_body(*, arabic: str, translation: str,
+                       translation_name: str, label: str,
+                       position: int, total: int, reciter: str,
+                       volume: int, paused: bool,
+                       limit: int = 4096) -> str:
+    """The player embed's description: Arabic (current word
+    underlined by the caller), English translation under it,
+    then one plain meta line. The translation is truncated at a
+    word boundary if the whole thing would pass Discord's embed
+    limit — the Arabic is never cut."""
+    state = "paused" if paused else "playing"
+    meta = (f"{label} · ayah {position} of {total} · {reciter} · "
+            f"volume {clamp_volume(volume)}% · {state}")
+    source = (f"translation: {translation_name} · source: Quran.com"
+              if translation else "source: Quran.com")
+    if not translation:
+        translation = "translation didn't load — Arabic only for now."
+    fixed = len(arabic) + len(meta) + len(source) + 8
+    budget = max(80, limit - fixed)
+    if len(translation) > budget:
+        translation = truncate_text(translation, budget)
+    parts = [p for p in (arabic, translation, meta, source) if p]
+    return "\n\n".join(parts[:2]) + "\n\n" + "\n".join(parts[2:]) \
+        if len(parts) > 2 else "\n\n".join(parts)
+
+
+def parse_ffmpeg_duration(text: str) -> float | None:
+    """'Duration: 00:00:08.05, start: ...' -> 8.05 seconds."""
+    match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text or "")
+    if not match:
+        return None
+    hours, minutes, seconds = match.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
