@@ -1993,12 +1993,51 @@ QURAN_RECITERS = {
     11: "Mohamed al-Tablawi",
     12: "Mahmoud Khalil Al-Husary (Muallim)",
     13: "Yasser Al-Dosari",
+    14: "Nasser Al-Qatami",
+    15: "Maher Al-Muaiqly",
+    16: "Saad Al-Ghamdi",
+    17: "Abdullah Al-Juhani",
+    18: "Salah Bukhatir",
+    19: "Ali Al-Hudhaify",
+    20: "Muhammad Ayyub",
+    21: "Abdullah Basfar",
+    22: "Muhammad Jibreel",
+    23: "Yaser Salamah",
+    24: "Ali Hajjaj Al-Suesy",
+    25: "Ibrahim Al-Akhdar",
 }
 
 # Reciters whose audio is not served by Quran.com:
 # {reciter id: (everyayah.com folder, plain source name)}.
 EVERYAYAH_RECITERS = {
     13: ("Yasser_Ad-Dussary_128kbps", "everyayah.com"),
+    14: ("Nasser_Alqatami_128kbps", "everyayah.com"),
+    15: ("MaherAlMuaiqly128kbps", "everyayah.com"),
+    16: ("Ghamadi_40kbps", "everyayah.com"),
+    17: ("Abdullaah_3awwaad_Al-Juhaynee_128kbps", "everyayah.com"),
+    18: ("Salaah_AbdulRahman_Bukhatir_128kbps", "everyayah.com"),
+    19: ("Hudhaify_128kbps", "everyayah.com"),
+    20: ("Muhammad_Ayyoub_128kbps", "everyayah.com"),
+    21: ("Abdullah_Basfar_192kbps", "everyayah.com"),
+    22: ("Muhammad_Jibreel_128kbps", "everyayah.com"),
+    23: ("Yaser_Salamah_128kbps", "everyayah.com"),
+    24: ("Ali_Hajjaj_AlSuesy_128kbps", "everyayah.com"),
+    25: ("Ibrahim_Akhdar_32kbps", "everyayah.com"),
+}
+
+# Full-surah servers from the MP3Quran API (mp3quran.net/api/v3),
+# pattern {server}{SSS}.mp3, HEAD-verified 2026-12-31. The
+# recitation queue is ayah-by-ayah (player, word follow-along),
+# so playback uses the everyayah ayah files above; these are the
+# same reciters' full-surah source, kept for reference/fallback.
+MP3QURAN_SERVERS = {
+    14: "https://cdn.mp3quran.net/audio/nasser-qatami/r1/",
+    15: "https://cdn.mp3quran.net/audio/maher-muaiqly/r3/",
+    16: "https://cdn.mp3quran.net/audio/saad-ghamdi/r1/",
+    18: "https://cdn.mp3quran.net/audio/salah-bukhatir/r1/",
+    20: "https://cdn.mp3quran.net/audio/muhammad-ayyub/r2/",
+    22: "https://cdn.mp3quran.net/audio/muhammad-jibreel/r1/",
+    23: "https://cdn.mp3quran.net/audio/yasser-salama/r1/",
 }
 
 
@@ -3201,7 +3240,6 @@ HELP_CATEGORIES = [
             ("quran info", "a surah's background: name, revelation, theme"),
             ("quran daily", "today's verse, the same one for both of you"),
             ("quran translation", "set the translation, Saheeh International is the default"),
-            ("quran translations", "the translations the bot can use"),
             ("quran reciter", "set the reciter for audio, blank to list them"),
             ("quran bookmark", "save a verse to return to"),
             ("quran bookmarks", "your saved verses"),
@@ -3214,6 +3252,12 @@ HELP_CATEGORIES = [
             ("quran now", "what is reciting right now"),
             ("quran stop", "stop the recitation, stay in the channel"),
             ("quran leave", "leave the voice channel"),
+            ("quran topic", "ayahs on a theme, e.g. patience"),
+            ("hadith random", "a random hadith, with its grading"),
+            ("hadith search", "search hadith by words"),
+            ("hadith get", "a hadith by collection and number"),
+            ("dua find", "a dua for an occasion, from Hisn al-Muslim"),
+            ("ask", "ask about Islam, answered with sources"),
         ],
     },
     {

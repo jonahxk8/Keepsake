@@ -1011,6 +1011,39 @@ code — only surah names and verse counts, as metadata.
 
 ## Changelog
 
+- **v10.6.0** — hadith, duas, topics, ask. `/hadith random`,
+  `/hadith search <words>`, `/hadith get <collection> <number>`
+  (17 collections, grading shown, source labelled); daily hadith
+  of the day plus morning/evening adhkar in #deen (toggle or
+  retime with `/posts hadith|adhkar-morning|adhkar-evening`);
+  `/dua find <occasion>` from Hisn al-Muslim (sealed `/dua add`
+  unchanged; `,dua find` and `,adhkar` too); `/quran topic
+  <theme>` ayahs on a theme (translations list folded into
+  `/quran translation` blank). `/ask <question>`, `,ask`, or
+  mention/reply to the bot in #deen: a retrieval-grounded Islam
+  Q&A engine — curated cited answers for common questions and
+  misconceptions, evidence retrieved live from Quran topics/
+  search, hadith and duas, only retrieved text quoted, plain
+  "couldn't find" instead of inventing, follow-ups tracked per
+  person, personal rulings pointed to a scholar. It is not a
+  language model: it understands the topics it knows and
+  retrieves for the rest. Reciters expanded 13 to 25 (Nasser
+  Al-Qatami, Maher Al-Muaiqly, Saad Al-Ghamdi, Abdullah
+  Al-Juhani, Salah Bukhatir, Ali Al-Hudhaify, Muhammad Ayyub,
+  Abdullah Basfar, Muhammad Jibreel, Yaser Salamah, Ali Hajjaj
+  Al-Suesy, Ibrahim Al-Akhdar; ayah audio everyayah, full-surah
+  MP3Quran servers recorded in logic.MP3QURAN_SERVERS — the
+  queue is ayah-by-ayah so playback uses ayah files; word
+  timing for the new reciters is estimated). Quran data falls
+  back to AlQuran.cloud automatically if Quran.com's deprecated
+  legacy API stops answering (same output shape, logged
+  server-side; Abdel Haleem/Usmani have no edition there, so
+  Saheeh International stands in during a failover). Operator
+  note: hadith lookup can optionally use Sunnah.com directly —
+  request a free key at sunnah.com/developers and set
+  `SUNNAH_API_KEY`; everything works with no key via
+  islamic.app, and the key is never mentioned in Discord.
+
 - **v10.5.0** — live recitation player: one message edited as
   it plays, current ayah in Arabic with the word being recited
   underlined, English translation under it, pause/play, next,

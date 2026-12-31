@@ -13,6 +13,7 @@ the network.
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import random
 import urllib.error
@@ -57,7 +58,8 @@ async def fetch_json(url: str, *, timeout: float = 15.0, retries: int = 2,
         except urllib.error.HTTPError as exc:
             status, body = exc.code, b""
             headers = dict(exc.headers.items()) if exc.headers else None
-        except (urllib.error.URLError, TimeoutError, OSError):
+        except (urllib.error.URLError, TimeoutError, OSError,
+                http.client.HTTPException):
             status, body = None, b""
         if status is not None and 200 <= status < 300:
             try:
@@ -96,7 +98,8 @@ async def fetch_bytes(url: str, *, timeout: float = 15.0, retries: int = 1,
         except urllib.error.HTTPError as exc:
             status, body = exc.code, b""
             headers = dict(exc.headers.items()) if exc.headers else None
-        except (urllib.error.URLError, TimeoutError, OSError):
+        except (urllib.error.URLError, TimeoutError, OSError,
+                http.client.HTTPException):
             status, body = None, b""
         if status is not None and 200 <= status < 300:
             if body and len(body) <= max_bytes:

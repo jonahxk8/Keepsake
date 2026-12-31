@@ -57,6 +57,8 @@ import io
 import json
 import math
 import os
+import random
+import re
 import shutil
 import struct
 import subprocess
@@ -85,6 +87,8 @@ from keepsake import onboarding as onboarding_mod
 from keepsake import reminders as reminders_mod
 from keepsake import goals as goals_mod
 from keepsake import v103 as v103_mod
+from keepsake import islamic as islamic_mod
+from keepsake import ask as ask_mod
 from keepsake import health as health_mod
 from keepsake import records as records_mod
 from keepsake.auth import AuthPolicy, RateLimiter
@@ -1302,6 +1306,140 @@ async def fetch_adhan_timings(city: str, country: str, method: int, date_ddmmyyy
     return logic.parse_adhan_response(payload)
 
 
+# AlQuran.cloud fallback editions (Quran.com translation id ->
+# alquran.cloud edition). Abdel Haleem / Usmani have no edition
+# there; Saheeh stands in and the failover is logged server-side.
+ALQURAN_EDITIONS = {
+    20: "en.sahih", 22: "en.yusufali", 19: "en.pickthall",
+    85: "en.sahih", 84: "en.sahih", 203: "en.hilali",
+}
+ALQURAN_AUDIO_EDITIONS = {
+    1: "ar.abdulbasitmurattal", 2: "ar.abdulbasitmurattal",
+    3: "ar.abdurrahmaansudais", 4: "ar.shaatree",
+    5: "ar.hanirifai", 6: "ar.husary", 7: "ar.alafasy",
+    8: "ar.minshawimujawwad", 9: "ar.minshawi",
+    10: "ar.saoodshuraym", 12: "ar.husary", 15: "ar.mahermuaiqly",
+    19: "ar.hudhaify", 20: "ar.muhammadayyoub",
+    21: "ar.abdullahbasfar", 22: "ar.muhammadjibreel",
+    25: "ar.ibrahimakhbar",
+}
+
+
+def _alquran_verse(arabic_entry, translation_entry, tid, reciter_id):
+    """One AlQuran.cloud ayah pair -> Quran.com verse shape."""
+    surah = (arabic_entry.get("surah") or {}).get("number")
+    ayah = arabic_entry.get("numberInSurah")
+    if not surah or not ayah:
+        return None
+    arabic = (arabic_entry.get("text") or "").strip()
+    # AlQuran.cloud prefixes the bismillah onto ayah 1 (except
+    # Al-Fatihah / At-Tawbah); Quran.com does not. Strip it so
+    # the output shape and text match.
+    if ayah == 1 and surah not in (1, 9) and arabic.startswith("بِسْمِ"):
+        parts = arabic.split(" ", 4)
+        if len(parts) == 5:
+            arabic = parts[4]
+    global_number = arabic_entry.get("number")
+    audio_edition = ALQURAN_AUDIO_EDITIONS.get(reciter_id, "ar.alafasy")
+    return {
+        "verse_key": f"{surah}:{ayah}",
+        "text_uthmani": arabic,
+        "juz_number": arabic_entry.get("juz"),
+        "page_number": arabic_entry.get("page"),
+        "hizb_number": arabic_entry.get("hizbQuarter"),
+        "translations": [{
+            "resource_id": tid,
+            "text": (translation_entry or {}).get("text") or "",
+        }],
+        "audio": {"url": (
+            f"https://cdn.islamic.network/quran/audio/128/"
+            f"{audio_edition}/{global_number}.mp3"
+            if global_number else "")},
+        "words": [
+            {"char_type_name": "word", "text_uthmani": word}
+            for word in arabic.split() if word
+        ],
+    }
+
+
+async def _alquran_fallback(path: str, params: dict) -> dict | None:
+    """Quran.com legacy API did not answer: serve the same shape
+    from AlQuran.cloud for verse/chapter/random/search paths.
+    Logged server-side only; Discord copy is unchanged."""
+    try:
+        tid = 20
+        for part in str(params.get("translations") or "").split(","):
+            if part.strip().isdigit() and int(part) in ALQURAN_EDITIONS:
+                tid = int(part)
+                break
+        reciter_id = params.get("audio")
+        reciter_id = int(reciter_id) if str(reciter_id).isdigit() else 7
+        edition = ALQURAN_EDITIONS[tid]
+        if path.startswith("/verses/by_key/"):
+            ref = path.rsplit("/", 1)[-1]
+            url = (f"https://api.alquran.cloud/v1/ayah/{ref}"
+                   f"/editions/quran-uthmani,{edition}")
+            payload = await fetch_json(
+                url, timeout=SETTINGS.http_timeout, retries=1)
+            data = (payload or {}).get("data") or []
+            if len(data) < 2:
+                return None
+            verse = _alquran_verse(data[0], data[1], tid, reciter_id)
+            return {"verse": verse} if verse else None
+        if path.startswith("/verses/by_chapter/"):
+            chapter = path.rsplit("/", 1)[-1]
+            url = (f"https://api.alquran.cloud/v1/surah/{chapter}"
+                   f"/editions/quran-uthmani,{edition}")
+            payload = await fetch_json(
+                url, timeout=SETTINGS.http_timeout, retries=1)
+            data = (payload or {}).get("data") or []
+            if len(data) < 2:
+                return None
+            verses = []
+            for arabic_entry, translation_entry in zip(
+                    data[0].get("ayahs") or [], data[1].get("ayahs") or []):
+                verse = _alquran_verse(
+                    {**arabic_entry,
+                     "surah": {"number": data[0].get("number")}},
+                    translation_entry, tid, reciter_id)
+                if verse:
+                    verses.append(verse)
+            return {"verses": verses} if verses else None
+        if path == "/verses/random":
+            url = ("https://api.alquran.cloud/v1/ayah/random"
+                   f"/editions/quran-uthmani,{edition}")
+            payload = await fetch_json(
+                url, timeout=SETTINGS.http_timeout, retries=1)
+            data = (payload or {}).get("data") or []
+            if len(data) < 2:
+                return None
+            verse = _alquran_verse(data[0], data[1], tid, reciter_id)
+            return {"verse": verse} if verse else None
+        if path == "/search":
+            query = urllib.parse.quote(str(params.get("q") or ""))
+            url = (f"https://api.alquran.cloud/v1/search/{query}"
+                   f"/all/{edition}")
+            payload = await fetch_json(
+                url, timeout=SETTINGS.http_timeout, retries=1)
+            data = (payload or {}).get("data") or {}
+            matches = data.get("matches") or []
+            results = [{
+                "verse_key": (
+                    f"{(m.get('surah') or {}).get('number')}:"
+                    f"{m.get('numberInSurah')}"),
+                "text": "",
+                "translations": [{
+                    "text": m.get("text") or "",
+                    "name": logic.QURAN_TRANSLATIONS_EN.get(tid, ""),
+                }],
+            } for m in matches[:5]]
+            return {"search": {"results": results,
+                               "total_results": data.get("count") or len(results)}}
+    except Exception:
+        logger.exception("AlQuran.cloud fallback failed")
+    return None
+
+
 async def fetch_quran(path: str, params: dict | None = None, cache_hours: float = 0) -> dict | None:
     """Fetch one thing from the Quran.com API v4 (no key needed).
 
@@ -1321,7 +1459,13 @@ async def fetch_quran(path: str, params: dict | None = None, cache_hours: float 
                                retries=SETTINGS.http_retries)
     if payload is None:
         METRICS.api_failure("quran.com")
-        return None
+        # Quran.com's legacy API was deprecated 2026-12-01; if it
+        # stops answering, AlQuran.cloud serves the same shape.
+        payload = await _alquran_fallback(path, query)
+        if payload is None:
+            return None
+        logger.warning("Quran.com did not answer for %s; served "
+                       "from AlQuran.cloud fallback", path)
     if cache_hours > 0:
         cache = load_quran_cache()
         logic.quran_cache_put(cache, url, payload, now_iso())
@@ -1913,6 +2057,33 @@ async def on_message(message: discord.Message):
                 await refresh_pot_challenge(pot_store, pot_kind)
             elif pot_status == "done" and pot_entry is not None:
                 await pot_finish(message.channel, pot_entry)
+    # #deen: a question addressed to the bot (mention or reply)
+    # gets a sourced answer. Only the two people reach here
+    # (authorized check above); commands are left to commands.
+    deen = deen_channel(message.guild)
+    if (
+        deen is not None
+        and message.channel.id == deen.id
+        and message.content.strip()
+        and not logic.is_command_message(message.content)
+        and bot.user is not None
+    ):
+        mentioned = bot.user in message.mentions
+        replied = (
+            message.reference is not None
+            and isinstance(message.reference.resolved, discord.Message)
+            and message.reference.resolved.author.id == bot.user.id
+        )
+        if mentioned or replied:
+            question = re.sub(
+                rf"<@!?{bot.user.id}>", "", message.content).strip()
+            if question:
+                async with message.channel.typing():
+                    body = await ask_answer(message.author.id, question)
+                await message.reply(
+                    embed=keepsake_embed("ask", body),
+                    mention_author=False)
+                return
     await bot.process_commands(message)
 
 
@@ -5750,6 +5921,11 @@ async def verse_prefix(ctx: commands.Context, *args: str):
 
 @bot.command(name="dua")
 async def dua_prefix(ctx: commands.Context, *args: str):
+    if args and args[0].lower() == "find":
+        title, body = await dua_data(" ".join(args[1:]) or None)
+        await ctx.send(embed=keepsake_embed(title, body) if title
+                       else message_embed(body))
+        return
     if args and args[0].lower() == "list":
         duas = load_duas()
         counts = logic.dua_counts(duas, ctx.author.id)
@@ -7781,10 +7957,21 @@ async def quran_daily_slash(interaction: discord.Interaction):
         **({"file": audio} if audio else {}))
 
 
-@quran_group.command(name="translation", description="Set the translation for Quran text")
-@app_commands.describe(name="Translation name, e.g. Saheeh International")
-async def quran_translation_slash(interaction: discord.Interaction, name: str):
+@quran_group.command(name="translation", description="Set the translation, or list them")
+@app_commands.describe(name="Translation name, e.g. Saheeh International — blank to list")
+async def quran_translation_slash(interaction: discord.Interaction, name: str | None = None):
     state = load_quran()
+    if not name:
+        lines = [f"{tid} — {tname}" for tid, tname in logic.QURAN_TRANSLATIONS_EN.items()]
+        await interaction.response.send_message(
+            embed=keepsake_embed(
+                "translations",
+                "\n".join(lines)
+                + "\n\nSaheeh International is the default. Change it with "
+                "/quran translation <name>.",
+            ),
+        )
+        return
     if not logic.set_quran_translation(state, name):
         options = ", ".join(logic.QURAN_TRANSLATIONS_EN.values())
         await interaction.response.send_message(
@@ -7796,22 +7983,6 @@ async def quran_translation_slash(interaction: discord.Interaction, name: str):
     tid = state.get("translation_id", 20)
     await interaction.response.send_message(
         embed=message_embed(f"Translation is now {logic.QURAN_TRANSLATIONS_EN[tid]}."),
-    )
-
-
-@quran_group.command(name="translations", description="The translations the bot can use")
-async def quran_translations_slash(interaction: discord.Interaction):
-    lines = [
-        f"{tid} — {name}" for tid, name in logic.QURAN_TRANSLATIONS_EN.items()
-    ]
-    await interaction.response.send_message(
-        embed=keepsake_embed(
-            "translations",
-            "\n".join(lines)
-            + "\n\nSaheeh International is the default. Change it with "
-            "/quran translation <name>. Quran.com has many more in other "
-            "languages — ask for one and it can be added.",
-        ),
     )
 
 
@@ -8084,6 +8255,15 @@ async def quran_volume_slash(interaction: discord.Interaction,
         embed=message_embed(f"volume {volume}%."))
 
 
+@quran_group.command(name="topic", description="Ayahs on a theme, e.g. patience")
+@app_commands.describe(theme="Theme, e.g. patience, gratitude, parents")
+async def quran_topic_slash(interaction: discord.Interaction, theme: str):
+    await interaction.response.defer()
+    title, body = await quran_topic_data(theme, load_quran())
+    await interaction.followup.send(
+        embed=keepsake_embed(title, body) if title else message_embed(body))
+
+
 bot.tree.add_command(quran_group)
 
 
@@ -8135,6 +8315,8 @@ async def quran_prefix(ctx: commands.Context, *args: str):
         await _send(await quran_list_data("chapter", rest[0], page, state))
     elif sub == "search" and rest:
         await _send(await quran_search_data(" ".join(rest), state))
+    elif sub == "topic" and rest:
+        await _send(await quran_topic_data(" ".join(rest), state))
     elif sub == "random":
         await _send(await quran_random_data(state))
     elif sub == "juz" and rest:
@@ -9770,6 +9952,432 @@ async def recitation_file(verse: dict):
                         filename=v103_mod.audio_filename(verse["key"]))
 
 
+# ---------------------------------------------------------------- islamic.app, sunnah, ask
+# Hadith / duas / topics from islamic.app (free, no key), optional
+# Sunnah.com lookup when SUNNAH_API_KEY is set in the environment
+# (operator-only; never mentioned in Discord), AlQuran.cloud as
+# fallback when Quran.com does not answer, and the /ask engine.
+# Nothing here invents text: failures are said plainly.
+
+ISLAMIC_NOT_ANSWERING = (
+    "The hadith source is not answering right now. "
+    "Try again in a little while."
+)
+ASK_MEMORY: dict = {}  # user_id -> {topic, intent, question}
+
+
+async def fetch_islamic(path: str, params: dict | None = None,
+                        cache_hours: float = 24) -> dict | None:
+    """One islamic.app call, cached like Quran responses."""
+    url = f"{islamic_mod.ISLAMIC_API_BASE}{path}"
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    if cache_hours > 0:
+        cache = load_quran_cache()
+        cached = logic.quran_cache_get(cache, url, cache_hours, now_iso())
+        if cached is not None:
+            return cached
+    payload = await fetch_json(url, timeout=SETTINGS.http_timeout,
+                               retries=SETTINGS.http_retries)
+    if payload is None:
+        METRICS.api_failure("islamic.app")
+        return None
+    if cache_hours > 0:
+        cache = load_quran_cache()
+        logic.quran_cache_put(cache, url, payload, now_iso())
+        save_quran_cache(cache)
+    return payload
+
+
+def _fetch_sunnah_sync(collection: str, number: str, key: str):
+    url = f"{islamic_mod.SUNNAH_API_BASE}/hadiths/{collection}/{number}"
+    request = urllib.request.Request(
+        url, headers={"X-API-Key": key, "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(
+                request, timeout=SETTINGS.http_timeout) as response:
+            return json.loads(response.read().decode("utf-8", "replace"))
+    except Exception:
+        return None
+
+
+async def fetch_sunnah_hadith(collection: str, number: str):
+    """Optional Sunnah.com lookup. No key in env = no call, and
+    islamic.app serves everything either way."""
+    key = os.environ.get("SUNNAH_API_KEY", "").strip()
+    if not key:
+        return None
+    payload = await asyncio.to_thread(
+        _fetch_sunnah_sync, collection, number, key)
+    if payload is None:
+        METRICS.api_failure("sunnah.com")
+        return None
+    return islamic_mod.parse_sunnah_hadith(payload, collection, number)
+
+
+async def hadith_random_data(collection: str | None = None):
+    if collection:
+        slug = islamic_mod.collection_slug(collection)
+        if slug is None:
+            return None, ("No collection by that name. Try bukhari, "
+                          "muslim, tirmidhi, abudawud, nasai, ibnmajah, "
+                          "malik, riyad, nawawi.")
+        payload = await fetch_islamic(
+            "/hadith/search",
+            {"q": "Allah", "collection": slug, "limit": 20},
+            cache_hours=0)
+        results = islamic_mod.parse_hadith_search(payload) if payload else []
+        results = [h for h in results if h["collection"] == slug]
+        if not results:
+            return None, ISLAMIC_NOT_ANSWERING
+        return islamic_mod.format_hadith(random.choice(results))
+    payload = await fetch_islamic("/hadith/random", cache_hours=0)
+    hadith = islamic_mod.parse_hadith_payload(payload) if payload else None
+    if hadith is None:
+        return None, ISLAMIC_NOT_ANSWERING
+    return islamic_mod.format_hadith(hadith)
+
+
+async def hadith_search_data(words: str):
+    words = (words or "").strip()
+    if not words:
+        return None, "Tell me what to search for, e.g. patience."
+    payload = await fetch_islamic(
+        "/hadith/search", {"q": words, "limit": 3}, cache_hours=24)
+    if payload is None:
+        return None, ISLAMIC_NOT_ANSWERING
+    results = islamic_mod.parse_hadith_search(payload)
+    if not results:
+        return f"Hadith: {words}", "No hadith found for that. Try another word."
+    parts = []
+    for hadith in results:
+        title, body = islamic_mod.format_hadith(hadith, limit=900)
+        parts.append(f"**{title}**\n{body}")
+    return f"Hadith: {words}", "\n\n".join(parts)
+
+
+async def hadith_get_data(collection: str, number: str):
+    slug = islamic_mod.collection_slug(collection)
+    if slug is None:
+        return None, ("No collection by that name. Try bukhari, muslim, "
+                      "tirmidhi, abudawud, nasai, ibnmajah, malik, "
+                      "riyad, nawawi.")
+    number = str(number or "").strip()
+    if not number.isdigit():
+        return None, "Give a hadith number, e.g. /hadith get bukhari 1."
+    hadith = await fetch_sunnah_hadith(slug, number)
+    if hadith is None:
+        # islamic.app keys hadith by book + number; search the
+        # collection and match the number exactly.
+        payload = await fetch_islamic(
+            "/hadith/search",
+            {"q": number, "collection": slug, "limit": 20},
+            cache_hours=24 * 7)
+        results = islamic_mod.parse_hadith_search(payload) if payload else []
+        hadith = next(
+            (h for h in results
+             if h["collection"] == slug and h["number"] == number), None)
+        if hadith is None and slug in ("bukhari", "muslim"):
+            # Book 1 covers the famous early numbers directly.
+            payload = await fetch_islamic(
+                f"/hadith/collections/{slug}/books/1/hadiths/{number}",
+                cache_hours=24 * 30)
+            hadith = islamic_mod.parse_hadith_payload(payload) if payload else None
+    if hadith is None:
+        return None, (f"Couldn't find {islamic_mod.HADITH_COLLECTIONS[slug]} "
+                      f"{number}. Check the number, or search by words "
+                      "with /hadith search.")
+    return islamic_mod.format_hadith(hadith)
+
+
+async def dua_data(occasion: str | None = None):
+    occasion = (occasion or "").strip().lower()
+    if not occasion:
+        payload = await fetch_islamic("/dhikr/random", cache_hours=0)
+        dua = islamic_mod.parse_dua_payload(payload) if payload else None
+        if dua is None:
+            return None, ISLAMIC_NOT_ANSWERING
+        return islamic_mod.format_dua(dua)
+    shortcut = occasion.replace(" ", "-")
+    if shortcut in islamic_mod.DHIKR_SHORTCUTS:
+        payload = await fetch_islamic(f"/dhikr/{shortcut}", cache_hours=24 * 7)
+        duas = islamic_mod.parse_dua_list(payload) if payload else []
+        if not duas:
+            return None, ISLAMIC_NOT_ANSWERING
+        title, body = islamic_mod.format_dua(duas[0])
+        if len(duas) > 1:
+            body += (f"\n\n{len(duas)} duas in {occasion} adhkar — "
+                     "the daily post in #deen carries them, or ask "
+                     "again for another occasion.")
+        return title, body
+    payload = await fetch_islamic("/dhikr", cache_hours=24 * 7)
+    categories = islamic_mod.parse_dhikr_categories(payload) if payload else []
+    match = islamic_mod.match_dhikr_category(categories, occasion)
+    if match is None:
+        return None, ("No dua category for that. Try morning, evening, "
+                      "anxiety, travel, food, before sleep, waking up, "
+                      "protection, forgiveness.")
+    payload = await fetch_islamic(
+        f"/dhikr/{match['number']}", cache_hours=24 * 7)
+    duas = islamic_mod.parse_dua_list(payload) if payload else []
+    if not duas:
+        return None, ISLAMIC_NOT_ANSWERING
+    return islamic_mod.format_dua(random.choice(duas))
+
+
+async def quran_topic_data(theme: str, state: dict):
+    theme = (theme or "").strip()
+    if not theme:
+        return None, "Give a theme, e.g. /quran topic patience."
+    payload = await fetch_islamic(
+        "/topics/search", {"q": theme}, cache_hours=24 * 7)
+    if payload is None:
+        return None, ISLAMIC_NOT_ANSWERING
+    topics = islamic_mod.parse_topic_search(payload)
+    if not topics:
+        return f"Topic: {theme}", "No topic found for that. Try another word."
+    payload = await fetch_islamic(
+        f"/topics/{topics[0]['slug']}", {"per_page": 5},
+        cache_hours=24 * 7)
+    topic = islamic_mod.parse_topic(payload) if payload else None
+    if topic is None or not topic["ayahs"]:
+        return None, ISLAMIC_NOT_ANSWERING
+    tid = state.get("translation_id", 20)
+    parts = []
+    if topic.get("description"):
+        parts.append(topic["description"])
+    for ayah in topic["ayahs"][:5]:
+        verse_payload = await fetch_quran(
+            f"/verses/by_key/{ayah['key']}",
+            {"translations": tid, "fields": "text_uthmani"},
+            cache_hours=24 * 30)
+        verse = logic.parse_quran_verse(verse_payload, tid) \
+            if verse_payload else None
+        lines = [f"[{ayah['key']}]({logic.quran_verse_url(ayah['key'])})"]
+        arabic = (verse or {}).get("arabic") or ayah["arabic"]
+        if arabic:
+            lines.append(arabic)
+        if verse and verse.get("translation"):
+            lines.append(
+                f"{verse['translation']} — "
+                f"{logic.QURAN_TRANSLATIONS_EN.get(tid, 'translation')}")
+        parts.append("\n".join(lines))
+    total = topic.get("total")
+    if total:
+        parts.append(f"{total} ayahs on this theme · source: islamic.app topics")
+    return f"Topic: {topic['name']}", "\n\n".join(parts)
+
+
+async def ask_answer(user_id: int, question: str) -> str:
+    """Retrieval-grounded answer. Only retrieved text is quoted;
+    the curated pack gives the direct answer, evidence follows."""
+    question = (question or "").strip()
+    if not question:
+        return ("Ask me something — for example \"what does Islam say "
+                "about patience\", \"hadith about intentions\", or "
+                "\"dua for anxiety\".")
+    intent = ask_mod.classify(question)
+    if intent == "bait":
+        return ask_mod.compose(question, intent, None, {})
+    memory = ask_mod.resolve_followup(question, ASK_MEMORY.get(user_id))
+    key, entry = ask_mod.pack_entry(question)
+    if entry is None and memory is not None:
+        key, entry = ask_mod.pack_entry(memory.get("question", ""))
+    topic = ask_mod.extract_topic(question, entry)
+    if memory is not None and not entry:
+        topic = memory["topic"]
+    evidence = {"ayahs": [], "hadith": [], "duas": []}
+    state = load_quran()
+    tid = state.get("translation_id", 20)
+    # Quran: topic ayahs first, then word search.
+    try:
+        payload = await fetch_islamic(
+            "/topics/search", {"q": topic}, cache_hours=24 * 7)
+        topics = islamic_mod.parse_topic_search(payload) if payload else []
+        if topics:
+            payload = await fetch_islamic(
+                f"/topics/{topics[0]['slug']}", {"per_page": 3},
+                cache_hours=24 * 7)
+            found = islamic_mod.parse_topic(payload) if payload else None
+            for ayah in (found or {}).get("ayahs", [])[:3]:
+                verse_payload = await fetch_quran(
+                    f"/verses/by_key/{ayah['key']}",
+                    {"translations": tid, "fields": "text_uthmani"},
+                    cache_hours=24 * 30)
+                verse = logic.parse_quran_verse(verse_payload, tid) \
+                    if verse_payload else None
+                evidence["ayahs"].append({
+                    "key": ayah["key"],
+                    "arabic": (verse or {}).get("arabic") or ayah["arabic"],
+                    "translation": (verse or {}).get("translation", ""),
+                })
+        if not evidence["ayahs"]:
+            payload = await fetch_quran(
+                "/search", {"q": topic, "size": 3}, cache_hours=24)
+            results, _total = logic.parse_quran_search(payload) \
+                if payload else ([], 0)
+            for item in results[:3]:
+                if item.get("translation"):
+                    evidence["ayahs"].append(item)
+    except Exception:
+        logger.exception("ask: quran retrieval failed")
+    # Hadith.
+    try:
+        payload = await fetch_islamic(
+            "/hadith/search", {"q": topic, "limit": 2}, cache_hours=24)
+        evidence["hadith"] = islamic_mod.parse_hadith_search(payload) \
+            if payload else []
+    except Exception:
+        logger.exception("ask: hadith retrieval failed")
+    # Duas when asked, or when the topic matches a category.
+    if intent == "dua":
+        try:
+            title, body = await dua_data(topic)
+            if title:
+                evidence["duas"].append(
+                    {"category": title, "translation": body})
+                if entry is None:
+                    entry = {"answer": "Here is a dua for that, from "
+                                       "Hisn al-Muslim:",
+                             "citations": []}
+        except Exception:
+            logger.exception("ask: dua retrieval failed")
+    ASK_MEMORY[user_id] = {"topic": topic, "intent": intent,
+                           "question": question}
+    return ask_mod.compose(question, intent, entry, evidence)
+
+
+hadith_group = app_commands.Group(
+    name="hadith", description="Hadith: random, search, or by number")
+
+
+@hadith_group.command(name="random", description="A random hadith")
+@app_commands.describe(collection="Optional, e.g. bukhari")
+async def hadith_random_slash(interaction: discord.Interaction,
+                              collection: str | None = None):
+    await interaction.response.defer()
+    title, body = await hadith_random_data(collection)
+    await interaction.followup.send(
+        embed=keepsake_embed(title, body) if title else message_embed(body))
+
+
+@hadith_group.command(name="search", description="Search hadith by words")
+@app_commands.describe(words="Words to search, e.g. patience")
+async def hadith_search_slash(interaction: discord.Interaction, words: str):
+    await interaction.response.defer()
+    title, body = await hadith_search_data(words)
+    await interaction.followup.send(
+        embed=keepsake_embed(title, body) if title else message_embed(body))
+
+
+@hadith_group.command(name="get", description="A hadith by collection and number")
+@app_commands.describe(collection="e.g. bukhari, muslim, tirmidhi",
+                       number="Hadith number")
+async def hadith_get_slash(interaction: discord.Interaction,
+                           collection: str, number: str):
+    await interaction.response.defer()
+    title, body = await hadith_get_data(collection, number)
+    await interaction.followup.send(
+        embed=keepsake_embed(title, body) if title else message_embed(body))
+
+
+@dua_group.command(name="find", description="A dua for an occasion, from Hisn al-Muslim")
+@app_commands.describe(occasion="e.g. morning, evening, anxiety, travel — blank for random")
+async def dua_find_slash(interaction: discord.Interaction,
+                         occasion: str | None = None):
+    await interaction.response.defer()
+    title, body = await dua_data(occasion)
+    await interaction.followup.send(
+        embed=keepsake_embed(title, body) if title else message_embed(body))
+
+
+@bot.tree.command(name="ask", description="Ask about Islam — answered with sources")
+@app_commands.describe(question="Your question")
+async def ask_slash(interaction: discord.Interaction, question: str):
+    await interaction.response.defer()
+    body = await ask_answer(interaction.user.id, question)
+    await interaction.followup.send(embed=keepsake_embed("ask", body))
+
+
+@bot.command(name="hadith")
+async def hadith_prefix(ctx: commands.Context, *args: str):
+    if not args or args[0].lower() == "random":
+        title, body = await hadith_random_data(
+            " ".join(args[1:]) or None)
+    elif args[0].lower() == "search":
+        title, body = await hadith_search_data(" ".join(args[1:]))
+    elif len(args) >= 2:
+        title, body = await hadith_get_data(" ".join(args[:-1]), args[-1])
+    else:
+        title, body = None, ("Use ,hadith random, ,hadith search "
+                             "<words>, or ,hadith bukhari 1.")
+    await ctx.send(embed=keepsake_embed(title, body) if title
+                   else message_embed(body))
+
+
+@bot.command(name="adhkar")
+async def adhkar_prefix(ctx: commands.Context, *, occasion: str = ""):
+    title, body = await dua_data(occasion or None)
+    await ctx.send(embed=keepsake_embed(title, body) if title
+                   else message_embed(body))
+
+
+@bot.command(name="ask")
+async def ask_prefix(ctx: commands.Context, *, question: str = ""):
+    body = await ask_answer(ctx.author.id, question)
+    await ctx.send(embed=keepsake_embed("ask", body))
+
+
+async def daily_hadith_post(guild, state: dict, day_key: str) -> bool:
+    channel = deen_channel(guild)
+    if channel is None:
+        return False
+    payload = await fetch_islamic("/hadith/today", cache_hours=0)
+    hadith = islamic_mod.parse_hadith_payload(payload) if payload else None
+    if hadith is None:
+        payload = await fetch_islamic("/hadith/random", cache_hours=0)
+        hadith = islamic_mod.parse_hadith_payload(payload) if payload else None
+    if hadith is None:
+        return False  # honest failure: retry later, never invent
+    if not v103_mod.claim_once(state, "hadith", day_key, now_iso()):
+        return True
+    save_v103(state)
+    title, body = islamic_mod.format_hadith(hadith)
+    await _send_channel(
+        channel, keepsake_embed(f"hadith of the day — {title}", body))
+    return True
+
+
+async def daily_adhkar_post(guild, state: dict, kind: str,
+                            day_key: str) -> bool:
+    channel = deen_channel(guild)
+    if channel is None:
+        return False
+    shortcut = "morning" if kind == "adhkar-morning" else "evening"
+    payload = await fetch_islamic(f"/dhikr/{shortcut}", cache_hours=24 * 7)
+    duas = islamic_mod.parse_dua_list(payload) if payload else []
+    if not duas:
+        return False
+    if not v103_mod.claim_once(state, kind, day_key, now_iso()):
+        return True
+    save_v103(state)
+    parts = []
+    for dua in duas[:5]:
+        _title, body = islamic_mod.format_dua(dua, limit=700)
+        parts.append(body)
+    body = "\n\n—\n\n".join(parts)
+    if len(duas) > 5:
+        body += (f"\n\n{len(duas)} duas in the full {shortcut} adhkar — "
+                 f"/dua {shortcut} starts them.")
+    body = logic.truncate_text(body, 3900)
+    await _send_channel(
+        channel, keepsake_embed(f"{shortcut} adhkar", body))
+    return True
+
+
+bot.tree.add_command(hadith_group)
+
+
 async def v103_check_once(now_utc: datetime | None = None) -> None:
     """Supervised minute loop body: countdowns, daily quran,
     daily memory, adhan morning posts, weekly backup DM, evening
@@ -9832,6 +10440,20 @@ async def _v103_guild_once(guild, now_utc: datetime) -> None:
         if not await daily_quran_post(guild, state, day_key):
             v103_mod.mark_attempt(state, "quran", now_utc.isoformat())
             save_v103(state)
+
+    # Hadith of the day + morning/evening adhkar in #deen.
+    for kind, poster in (("hadith", daily_hadith_post),
+                         ("adhkar-morning", daily_adhkar_post),
+                         ("adhkar-evening", daily_adhkar_post)):
+        day_key = v103_mod.daily_due(state, kind, now_utc, tz_name)
+        if day_key and v103_mod.attempt_due(state, kind, now_utc):
+            if kind == "hadith":
+                ok = await poster(guild, state, day_key)
+            else:
+                ok = await poster(guild, state, kind, day_key)
+            if not ok:
+                v103_mod.mark_attempt(state, kind, now_utc.isoformat())
+                save_v103(state)
 
     # Daily memory (on this day).
     day_key = v103_mod.daily_due(state, "daily-memory", now_utc, tz_name)

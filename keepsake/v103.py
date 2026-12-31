@@ -20,18 +20,25 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 # Daily-post kinds a person can toggle / retime with /posts.
-POST_KINDS = ("countdowns", "adhan", "quran", "daily-memory")
+POST_KINDS = ("countdowns", "adhan", "quran", "daily-memory",
+              "hadith", "adhkar-morning", "adhkar-evening")
 POST_LABELS = {
     "countdowns": "countdowns (#countdowns)",
     "adhan": "adhan (#adhan)",
     "quran": "quran (#quran)",
     "daily-memory": "daily memory (on this day)",
+    "hadith": "hadith of the day (#deen)",
+    "adhkar-morning": "morning adhkar (#deen)",
+    "adhkar-evening": "evening adhkar (#deen)",
 }
 DEFAULT_TIMES = {
     "countdowns": "08:00",
     "adhan": "06:00",       # morning prayer-times post
     "quran": "08:00",
     "daily-memory": "08:00",
+    "hadith": "08:00",
+    "adhkar-morning": "07:00",
+    "adhkar-evening": "16:30",
 }
 RECENT_AYAH_KEEP = 60
 
