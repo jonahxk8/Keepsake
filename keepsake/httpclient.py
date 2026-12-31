@@ -74,3 +74,38 @@ async def fetch_json(url: str, *, timeout: float = 15.0, retries: int = 2,
         await sleep(wait)
         delay *= 2
     return None
+
+
+async def fetch_bytes(url: str, *, timeout: float = 15.0, retries: int = 1,
+                      max_bytes: int = 8 * 1024 * 1024, opener=None,
+                      sleep=None) -> bytes | None:
+    """Download a file (recitation audio, album photos) with a hard
+    size cap. None on any failure or oversize — never partial data
+    presented as the whole file."""
+    if not url or not str(url).startswith(("https://", "http://")):
+        return None
+    opener = opener or _default_opener
+    sleep = sleep or asyncio.sleep
+    delay = 0.5
+    for attempt in range(retries + 1):
+        headers = None
+        try:
+            result = await asyncio.to_thread(opener, url, timeout)
+            status, body = result[0], result[1]
+            headers = result[2] if len(result) > 2 else None
+        except urllib.error.HTTPError as exc:
+            status, body = exc.code, b""
+            headers = dict(exc.headers.items()) if exc.headers else None
+        except (urllib.error.URLError, TimeoutError, OSError):
+            status, body = None, b""
+        if status is not None and 200 <= status < 300:
+            if body and len(body) <= max_bytes:
+                return bytes(body)
+            return None
+        transient = status is None or status == 429 or (status is not None and status >= 500)
+        if not transient or attempt >= retries:
+            return None
+        wait = _retry_after(headers)
+        await sleep(wait if wait is not None else delay)
+        delay *= 2
+    return None

@@ -271,6 +271,7 @@ def make_letter(
     photo_message_id: int | None,
     allowed_ids: list,
     created_iso: str,
+    open_on: str | None = None,
 ) -> dict:
     return {
         "id": letter_id,
@@ -282,6 +283,7 @@ def make_letter(
         "sealed": True,
         "opened_by": [],
         "created_at": created_iso or "",
+        "open_on": open_on or None,
     }
 
 
@@ -3046,11 +3048,12 @@ HELP_CATEGORIES = [
             ("relate", "link two saved memories together"),
             ("anniversary add", "save an important date"),
             ("anniversary list", "your important dates"),
+            ("daily", "daily memory on, off, or status"),
             ("backup", "counts, or a full backup, list and restore"),
             ("export", "download one month of photos as a list"),
-            ("home add", "add a future-home photo from your camera roll (slash) or a link"),
-            ("home list", "see your future-home board"),
-            ("home search", "search the future-home board"),
+            ("home add", "add a home photo from your camera roll (slash) or a link"),
+            ("home list", "see your home board"),
+            ("home search", "search the home board"),
             ("pets add", "save a pet photo — camera roll on slash, or a link"),
             ("pets list", "see your pet photos"),
             ("sunset add", "save today's sunset — camera roll on slash, or a link"),
@@ -3104,10 +3107,16 @@ HELP_CATEGORIES = [
             ("names today", "the next Name of Allah, one at a time"),
             ("names learn", "share your reflection on today's Name"),
             ("names list", "the Names you learned together"),
-            ("nikahprep set", "set one deen goal for the next 14 days"),
-            ("nikahprep check", "see the goal and how many days are left"),
-            ("nikahprep done", "mark your part done, both of you to complete it"),
-            ("nikahprep cancel", "cancel the running goal"),
+            ("goal add", "add a deen goal, board and chart in deen"),
+            ("goal list", "your deen goals and nikah prep"),
+            ("goal done", "log today done for a deen goal"),
+            ("goal end", "end a deen goal early"),
+            ("goal chart", "see a deen goal chart"),
+            ("nikahprep set", "nikah prep goal, 14 days, its own board"),
+            ("nikahprep check", "see the nikah prep board"),
+            ("nikahprep done", "log today done for nikah prep"),
+            ("nikahprep chart", "see the nikah prep chart"),
+            ("nikahprep cancel", "end the nikah prep goal"),
             ("surah challenge", "start memorising a surah together"),
             ("surah progress", "update how many verses you learned"),
             ("surah done", "mark it memorised, both of you to complete it"),
@@ -3168,8 +3177,12 @@ HELP_CATEGORIES = [
         "menu": "Setup & help",
         "title": "Keepsake — Setup & help",
         "entries": [
-            ("setup", "create the memory channels"),
-            ("onboard", "guided tour of Keepsake"),
+            ("setup", "make or rename the channels"),
+            ("lock", "lock keepsake to the two of you"),
+            ("repair", "check channels and fix what is missing"),
+            ("posts", "daily posts on, off, or change the time"),
+            ("checkin", "evening check-in DM on, off, or time"),
+            ("onboard", "short tour"),
             ("health", "check Keepsake is working"),
             ("forget", "delete one person's saved entries (owner only)"),
             ("help", "this help, category by category"),
@@ -3333,7 +3346,7 @@ HELP_PREV_CUSTOM_ID = "keepsake_help_prev"
 HELP_NEXT_CUSTOM_ID = "keepsake_help_next"
 HELP_JUMP_CUSTOM_ID = "keepsake_help_jump"
 HELP_BUTTON_IDS = (HELP_PREV_CUSTOM_ID, HELP_NEXT_CUSTOM_ID, HELP_JUMP_CUSTOM_ID)
-RECOGNISED_BUTTON_PREFIXES = ("keepsake_open:", "keepsake_dua_open:", "keepsake_search_prev", "keepsake_search_next", "keepsake_restore_confirm:", "keepsake_restore_cancel", "keepsake_onboard_back", "keepsake_onboard_next", "keepsake_onboard_restart")
+RECOGNISED_BUTTON_PREFIXES = ("keepsake_open:", "keepsake_dua_open:", "keepsake_search_prev", "keepsake_search_next", "keepsake_restore_confirm:", "keepsake_restore_cancel", "keepsake_onboard_back", "keepsake_onboard_next", "keepsake_onboard_restart", "keepsake_photo_prev", "keepsake_photo_next", "keepsake_lock_pick", "keepsake_lock_reset", "keepsake_checkin:")
 
 
 def is_recognised_button_custom_id(custom_id: str | None) -> bool:

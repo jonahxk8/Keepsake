@@ -17,6 +17,7 @@ from unittest import mock
 
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="keepsake-cam-")
 os.environ.setdefault("DISCORD_TOKEN", "x")
+os.environ["KEEPSAKE_SEED_LOCK"] = "off"  # fake users in tests
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import discord  # noqa: E402
@@ -204,7 +205,7 @@ class TestRepostFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry["author_id"], 111)  # picker, not the bot
         self.assertEqual(entry["caption"], "beach day")
         self.assertIn(str(repost.id), entry["jump_url"])
-        self.assertEqual(replies(inter)[0]["embed"].title, "Photo saved")
+        self.assertEqual(replies(inter)[0]["embed"].title, "saved")
 
     async def test_vault_add_neither_photo_nor_link_errors(self):
         inter = FakeInteraction(FakeGuild())

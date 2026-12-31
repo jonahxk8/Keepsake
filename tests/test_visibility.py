@@ -33,6 +33,7 @@ from unittest import mock
 _TMP = tempfile.mkdtemp()
 os.environ["DATA_DIR"] = _TMP
 os.environ.setdefault("DISCORD_TOKEN", "x")
+os.environ["KEEPSAKE_SEED_LOCK"] = "off"  # fake users in tests
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -83,7 +84,7 @@ class TestSlashResultsArePublic(unittest.IsolatedAsyncioTestCase):
         await bot.vault_list_slash.callback(inter)
         self.assertEqual(len(inter.response.sent), 1)
         self.assertTrue(is_public(inter.response.sent[0]))
-        self.assertEqual(inter.response.sent[0]["embed"].title, "Memory Vault")
+        self.assertEqual(inter.response.sent[0]["embed"].title, "memories")
 
     async def test_vault_list_bad_month_is_still_ephemeral(self):
         # A validation error stays private — only the result went public.
@@ -108,8 +109,8 @@ class TestSlashResultsArePublic(unittest.IsolatedAsyncioTestCase):
             await bot.letters_slash.callback(inter)
         self.assertEqual(len(inter.response.sent), 1)
         self.assertTrue(is_public(inter.response.sent[0]))
-        self.assertEqual(inter.response.sent[0]["embed"].title, "Letters")
-        self.assertIn("Sealed", inter.response.sent[0]["embed"].description)
+        self.assertEqual(inter.response.sent[0]["embed"].title, "letters")
+        self.assertIn("sealed", inter.response.sent[0]["embed"].description)
 
     async def test_letters_empty_is_public(self):
         inter = FakeSlashInteraction()

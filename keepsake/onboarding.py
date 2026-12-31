@@ -9,42 +9,30 @@ are injected by bot.py; no user ids are ever shown here.
 from __future__ import annotations
 
 STEPS = [
-    ("welcome", "Welcome to Keepsake",
-     "Keepsake is a private memory keeper for two people. Photos, "
-     "sealed letters, love notes, date/movie/cook picks, and deen "
-     "features — saved, searchable, and backed up.\n\n"
-     "This short tour takes a minute. Tap Next, or Restart any time."),
-    ("privacy", "How privacy works",
-     "Sealed letters and duas only open for the people they are for. "
-     "Search never quotes sealed text to anyone else.\n\n"
+    ("welcome", "keepsake",
+     "for the two of you. photos, letters, notes, deen — saved here."),
+    ("privacy", "private",
+     "sealed letters and duas only open for who they are for.\n\n"
      "{auth_line}"),
-    ("channels", "Your channels",
+    ("channels", "channels",
      "{channel_line}\n\n"
-     "Photos posted in #memories save themselves. #future-home and "
-     "#pets have their own boards. If a channel is missing, the "
-     "server owner can run /setup — it reuses what already exists."),
-    ("second", "The other person",
-     "Invite the other person to this private server. Keepsake "
-     "is just for the two of you.\n\n"
-     "{auth_line}"),
-    ("photo", "Your first photo",
-     "Post a photo in #memories with a caption, or run /vault add "
-     "and tap the photo option to pick from your camera roll.\n\n"
-     "Then try /vault list to see it saved."),
-    ("search", "Finding things again",
-     "Run /search in plain words: “first sunset”, “pictures from "
-     "December”, “the day we cooked”. It searches photos, notes, "
-     "letters (metadata only for anyone else), movies, pets, and "
-     "more — and says why each result matched."),
-    ("backup", "Backups",
-     "Keepsake backs itself up daily. The "
-     "owner can run /backup full any time for a zip of everything, "
-     "and /backup restore to bring one back (it asks first, and "
-     "snapshots current data before replacing anything)."),
-    ("done", "You are set",
-     "That is the tour. /help lists every command by category, "
-     "and /onboard replays this whenever you want.\n\n"
-     "Start with a photo in #memories."),
+     "photos in #memories save themselves. deen boards live in #deen, "
+     "prayer times in #adhan, an ayah each morning in #quran, "
+     "countdowns in #countdowns."),
+    ("second", "the other person",
+     "the owner runs /lock and picks the other person. "
+     "after that, nobody else can use keepsake.\n\n{auth_line}"),
+    ("photo", "first photo",
+     "post one in #memories, or /vault add and pick from your camera roll. "
+     "up to five at once."),
+    ("search", "finding things",
+     "/search in plain words. photo results show the photo."),
+    ("backup", "backup",
+     "a full backup is DM'd to the owner each week. "
+     "/backup weekly off stops it."),
+    ("done", "done",
+     "/help lists everything. each evening you get one check-in DM "
+     "if something is open — done or not yet, and the boards update."),
 ]
 
 STEP_KEYS = [step[0] for step in STEPS]

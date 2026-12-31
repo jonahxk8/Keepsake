@@ -19,6 +19,7 @@ from unittest import mock
 _TMP = tempfile.mkdtemp()
 os.environ["DATA_DIR"] = _TMP
 os.environ.setdefault("DISCORD_TOKEN", "x")
+os.environ["KEEPSAKE_SEED_LOCK"] = "off"  # fake users in tests
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 

@@ -26,6 +26,7 @@ from unittest import mock
 _TMP = tempfile.mkdtemp()
 os.environ["DATA_DIR"] = _TMP
 os.environ.setdefault("DISCORD_TOKEN", "x")
+os.environ["KEEPSAKE_SEED_LOCK"] = "off"  # fake users in tests
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -99,7 +100,7 @@ class TestAdhanSetWording(unittest.TestCase):
     def test_set_message_promises_channel_and_dms(self):
         self.assertEqual(
             bot.ADHAN_SET_PING_LINE,
-            "I will ping you here and in DMs at prayer time.",
+            "prayer posts go in #adhan, and i will DM you too.",
         )
 
     def test_old_channel_only_promise_is_gone(self):
@@ -158,6 +159,9 @@ class TestReminderLoop(unittest.IsolatedAsyncioTestCase):
         }
         with (
             mock.patch.object(bot, "load_adhan", return_value=settings),
+            mock.patch.object(bot, "load_v103",
+                              return_value=bot.v103_mod.new_state()),
+            mock.patch.object(bot, "save_v103"),
             mock.patch.object(bot, "save_adhan"),
             mock.patch.object(
                 bot, "ensure_adhan_cache", new=mock.AsyncMock(return_value=entry)
@@ -205,6 +209,9 @@ class TestReminderLoop(unittest.IsolatedAsyncioTestCase):
         }
         with (
             mock.patch.object(bot, "load_adhan", return_value=settings),
+            mock.patch.object(bot, "load_v103",
+                              return_value=bot.v103_mod.new_state()),
+            mock.patch.object(bot, "save_v103"),
             mock.patch.object(bot, "save_adhan"),
             mock.patch.object(
                 bot, "ensure_adhan_cache", new=mock.AsyncMock(return_value=entry)
@@ -246,7 +253,7 @@ class TestReminderLoop(unittest.IsolatedAsyncioTestCase):
             await bot._adhan_check_once_inner()
         self.assertEqual(channel.send.call_count, 1)
         channel_embed = channel.send.call_args.kwargs["embed"]
-        self.assertEqual(channel_embed.title, "Time to pray together")
+        self.assertEqual(channel_embed.title, "pray together")
         # One DM per human member, same reminder as the channel.
         self.assertEqual(dm.call_count, 2)
         self.assertEqual([call.args[0] for call in dm.call_args_list], [111, 222])

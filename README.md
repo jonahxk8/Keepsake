@@ -90,7 +90,7 @@ Same as date night, for movies — plus a rating after you watch it.
 **7. Love Notes**
 One short line each — text or voice. Text notes are one line,
 under 280 characters. Voice notes are saved, not transcribed:
-post a voice message in #love-notes and the bot saves the audio
+post a voice message in #notes and the bot saves the audio
 link, or reply to a voice message with `,lovenote` (add words
 after it to use them as a caption).
 
@@ -127,7 +127,7 @@ one resumes.
 
 **10. Future Home**
 Its own board, separate from the Memory Vault. Post a photo in
-#future-home and it is saved there — a picture of a kitchen, a
+#home and it is saved there — a picture of a kitchen, a
 house, a room you like. It never mixes with the Vault.
 
 - `/home add [photo] [caption] [message link]` — add a photo from your
@@ -219,7 +219,7 @@ goes for the `/pray` agreed-time ping: channel and DMs both.
 
 **18. Dua List**
 A shared list of duas, separate from the sealed duas above. Post
-a dua in #dua-list and it is saved automatically. Mark it
+a dua in #duas and it is saved automatically. Mark it
 answered when Allah answers it.
 
 - `/duas list` — see the shared list
@@ -534,13 +534,86 @@ or `,setup`. It creates a category **Our Memories** with:
 - #memories — post photos here, they get saved automatically
 - #journal — notes live here
 - #letters — sealed letters are posted here
-- #love-notes — voice messages posted here are saved as love notes
-- #future-home — photos posted here go to the future-home board
+- #notes — voice messages posted here are saved as love notes
+- #home — photos posted here go to the home board
 - #pets — photos posted here are saved as pet memories
-- #dua-list — duas posted here are saved to the shared dua list
+- #duas — duas posted here are saved to the shared dua list
+- #deen — deen goals, nikah prep boards, surah, names, pray together
+- #adhan — prayer times each morning, and a post at each prayer
+- #quran — one ayah each morning, with the recitation attached
+- #countdowns — your dates, counted down each morning
 
 It reuses any of those that already exist, so running it twice is
-safe. No channel IDs, no config file, no manual setup.
+safe. Older channel names (#love-notes, #future-home, #dua-list)
+are renamed in place — same channel, nothing lost. No channel
+IDs, no config file, no manual setup.
+
+Keepsake is locked to the two of you. Nobody else can use it.
+The owner can change the pair with `/lock`, or unlock with
+`/lock reset`. `/repair` re-checks channels, permissions, the
+lock and the daily posts, recreates anything missing, and says
+plainly what is ok and what needs attention.
+
+## Daily posts and the evening check-in
+
+Times use your saved timezone (set by `/adhan set` or `/remind`),
+or UTC until one is saved.
+
+- #countdowns — 08:00, only when dates are saved. Pings you both
+  at 7 days, 1 day, and on the day. Add dates with
+  `/anniversary add`.
+- #quran — 08:00, a random ayah (Arabic, transliteration,
+  labelled translation, source Quran.com) with the recitation
+  attached as an audio file. Recent ayahs are not repeated.
+- #adhan — prayer times at 06:00 in each person's timezone, then
+  a post at each prayer time for that person's city, pinging
+  only them. Set your city with `/adhan set`.
+- Daily memory — `/daily on` in any channel turns on an 08:00
+  on-this-day post there. `/daily off`, `/daily status`.
+- Change any of these with `/posts <countdowns|adhan|quran|daily-memory>
+  <on|off|time|status> [HH:MM]`.
+
+Every evening at 21:00 (your timezone) each of you gets one DM
+listing what is still open today — nikah prep, each deen goal,
+surah, pray together, duas, reminders — with done / not yet
+buttons. No DM when nothing is open. `/checkin time HH:MM`,
+`/checkin off`, `/checkin on`, `/checkin status`.
+
+## Deen goals and nikah prep
+
+These are separate. Nikah prep (`/nikahprep set|check|done|chart|cancel`)
+is its own goal with its own board. Deen goals are general goals
+you set yourselves, as many at once as you like:
+
+- `/goal add <title> [days]` — start one (default 14 days)
+- `/goal list` — nikah prep and deen goals, labelled separately
+- `/goal done [which]` — mark today done
+- `/goal chart [which]` — see the chart
+- `/goal end [which]` — end it early
+
+Each goal gets a live board in #deen: a day-by-day grid for both
+of you, progress, percent, streaks, days left, and a chart image.
+Evening check-in answers log onto the board the same day; no
+reply by day end counts as missed, honestly. When the timeline
+finishes the board becomes the final summary and stays as the
+record. An existing nikah prep goal migrates onto its own board
+without losing its timeline.
+
+## Photos, letters, backups (v10.3)
+
+- `/vault list`, `/vault search` and `/find` show the actual
+  photo, one card at a time, with caption, date and who saved it.
+- `/vault add` takes up to five photos at once (`photo` …
+  `photo5`). Each is saved and reported on its own.
+- Saving the same photo twice is caught by content hash: you get
+  a plain warning with a link to the original, and it is not
+  saved again.
+- `/letter write ... open_on:2027-02-14` seals a letter until
+  that date; the open button refuses before it.
+- `/export album:true [month]` downloads the actual photo files
+  for a month as a zip. Plain `/export` is unchanged.
+- A full backup zip is DM'd to the owner once a week (monday
+  09:00). `/backup weekly on|off` turns it on or off.
 
 `/help` (or `,help`) lists everything, one category per
 page, with buttons to move and a menu to jump to a category.
@@ -548,9 +621,7 @@ Errors are short and plain; guards and validation errors are only visible to you
 
 ## What it does NOT do
 
-No countdown, no levelling, no
-moderation. (Daily on-this-day is opt-in via
-KEEPSAKE_DAILY_MEMORY_CHANNEL_ID; off by default.) It does not change or delete your photos. It indexes the photos
+No levelling, no moderation. It does not change or delete your photos. It indexes the photos
 you post in #memories; the only re-posting is a camera-roll photo
 you pick in a slash command, which it posts into the right
 channel so the saved record stays durable.
@@ -700,7 +771,7 @@ Portal and update the Railway variable.
 ### 5. Run /setup — 5 lines
 
 1. In your private server, type `/setup` and send it.
-2. Check the category **Our Memories** appears, with #memories, #journal, #letters, #love-notes, #future-home, #pets and #dua-list.
+2. Check the category **Our Memories** appears, with #memories, #journal, #letters, #notes, #home, #pets and #duas.
 3. Post a photo in #memories with a caption, e.g. "beach day".
 4. Type `/vault list` — your photo should be there.
 5. Type `/backup` — it should say 1 photo saved.
@@ -713,10 +784,10 @@ Portal and update the Railway variable.
 4. Letters: `/letter write thinking of you` — tap Open on the sealed letter. It opens in the channel and stays there.
 5. Date night: you add one idea with `/datenight add picnic`, she adds one with `/datenight add stargazing`, then `/datenight pick` — it picks one at random. Try `/datenight pick` with only one of you entered first: it says it is waiting.
 6. Movie night: same flow with `/movienight add`, `/movienight pick`, then `/movienight rate 5 loved it`.
-7. Love notes: `/lovenote add thinking of you`, then `/lovenote list`. Post a voice message in #love-notes and check `/lovenote list` again — it is saved with a link to play it.
+7. Love notes: `/lovenote add thinking of you`, then `/lovenote list`. Post a voice message in #notes and check `/lovenote list` again — it is saved with a link to play it.
 8. Cook: `/cook add pasta`, she adds one, `/cook pick`, then `/cook done` with your photo's message link.
 9. Reading: `/reading start 5` (5 minutes, to test), wait for the ping, then both share a line — one types it in the channel, one uses `/reading line`. Then `/reading list`.
-10. Future home: post a photo in #future-home, then `/home list`. Check `/vault list` does not show it.
+10. Home: post a photo in #home, then `/home list`. Check `/vault list` does not show it.
 11. Pets: react 🐾 to a photo in #memories, then `/pets list`.
 12. Sunset: `/sunset add` with your sunset photo's message link, then `/sunset today` — it says waiting for the other person.
 13. Help: `/help` shows the pages — try Next, Prev, and the jump menu, then `,help` too.
@@ -763,7 +834,7 @@ keepsake/
 
 | Command | What it does |
 |---|---|
-| `/setup` / `,setup` | Create #memories, #journal, #letters, #love-notes, #future-home, #pets, #dua-list |
+| `/setup` / `,setup` | Create #memories, #journal, #letters, #notes, #home, #pets, #duas |
 | `/help` / `,help` | Paged help: category list first, then 10 commands per page (Setup only for the owner in `,help`) |
 | `/vault add [photo] [caption] [link]` / `,vault add <link> [caption]` | Add a photo — camera roll on slash |
 | `/vault list [month]` / `,vault [month]` | One month's photos |
@@ -809,8 +880,8 @@ keepsake/
 | `/reading list` / `,reading list` | See past reading hours |
 | `/reading cancel` / `,reading cancel` | Stop a running timer |
 | `/home add [photo] [caption] [link]` / `,home add <link> [caption]` | Add a future-home photo — camera roll on slash |
-| `/home list` / `,home` | See the future-home board |
-| `/home search <word>` / `,home search <word>` | Search the future-home board |
+| `/home list` / `,home` | See the home board |
+| `/home search <word>` / `,home search <word>` | Search the home board |
 | `/pets add [photo] [link] [name]` / `,pets add [link] [name]` | Save a pet photo — camera roll on slash |
 | `/pets list` / `,pets list` | See your pet photos |
 | `/sunset add [photo] [link] [place]` / `,sunset add [link] [place]` | Save your sunset photo — camera roll on slash |
@@ -921,6 +992,22 @@ code — only surah names and verse counts, as metadata.
 
 
 ## Changelog
+
+- **v10.3.0** — locked to the two people (seeded by hash, owner
+  can change/reset with `/lock`; no raw ids in this public repo);
+  plain channel names with in-place renames (#notes, #home,
+  #duas) and new #deen, #adhan, #quran, #countdowns channels;
+  daily countdowns, morning prayer times + adhan posts, daily
+  random ayah with recitation audio attached (also on
+  `/quran daily` and `/quran random`); photo cards in vault and
+  search; up to five photos per `/vault add`; duplicate-photo
+  detection by content hash; scheduled letters (`open_on`);
+  `/daily on|off|status`; album export zip of actual files;
+  weekly backup DM (`/backup weekly on|off`); `/repair`;
+  evening DM check-in with done/not-yet buttons; deen goals
+  separate from nikah prep, each with a live #deen board and
+  chart image, daily logging until the timeline finishes;
+  plain-language copy pass throughout. Pillow added for charts.
 
 - **v10.2.2** — bot messages no longer mention hosting, variables, or other technical setup; plain language only.
 

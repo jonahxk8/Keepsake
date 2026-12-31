@@ -48,6 +48,7 @@ from types import SimpleNamespace
 _TMP = tempfile.mkdtemp()
 os.environ["DATA_DIR"] = _TMP
 os.environ.setdefault("DISCORD_TOKEN", "x")
+os.environ["KEEPSAKE_SEED_LOCK"] = "off"  # fake users in tests
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -103,7 +104,8 @@ class TestPrefixes(unittest.TestCase):
                 "names", "nikahprep", "surah", "quran", "photo-pot",
                 "game-pot", "pot", "search", "timeline",
                 "stats", "tag", "relate", "anniversary", "health", "forget",
-                "onboard", "remind",
+                "onboard", "remind", "lock", "repair", "daily",
+                "posts", "checkin", "goal",
             },
         )
 
@@ -140,7 +142,7 @@ class TestHelpCategories(unittest.TestCase):
         covered = logic.help_all_slash_commands()
         self.assertEqual(len(covered), len(set(covered)), "a command is listed twice")
         self.assertEqual(set(covered), slash_command_names())
-        self.assertEqual(len(covered), 106)
+        self.assertEqual(len(covered), 117)
 
     def test_ten_per_page_and_big_categories_split(self):
         # No page holds more than 10 commands; big categories
@@ -365,9 +367,9 @@ class TestHelpButtons(unittest.TestCase):
         self.assertEqual(embed.title, "Keepsake — Deen")
         self.assertEqual(embed.footer.text, "Deen — page 1 of 3")
         self.assertIn("/verse add", embed.description)
-        # Adhan is on the second page of Deen.
-        embed2 = bot.help_embed("slash", "deen", 1, True)
-        self.assertEqual(embed2.footer.text, "Deen — page 2 of 3")
+        # Adhan is on the third page of Deen (goals added in v10.3).
+        embed2 = bot.help_embed("slash", "deen", 2, True)
+        self.assertEqual(embed2.footer.text, "Deen — page 3 of 3")
         self.assertIn("/adhan set", embed2.description)
 
     def test_help_embed_index_has_no_navigation(self):

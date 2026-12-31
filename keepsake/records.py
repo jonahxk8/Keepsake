@@ -183,7 +183,9 @@ def extract_records(store: str, data) -> tuple[list[dict], int]:
                 store, "letter", f"letter:{e.get('id')}",
                 title=f"Letter from {_s(e.get('author_name')) or 'unknown'} ({status})",
                 body="", private_text=e.get("text"),
-                search_text=f"letter {status} {_s(e.get('author_name'))} {_s(e.get('created_at'))[:10]}",
+                search_text=(f"letter {status} {_s(e.get('author_name'))} "
+                             f"{_s(e.get('created_at'))[:10]} "
+                             f"{_s(e.get('open_on'))}"),
                 allowed_ids=e.get("allowed_ids") or [],
                 author_id=e.get("author_id"), author_name=e.get("author_name"),
                 created_at=e.get("created_at"),

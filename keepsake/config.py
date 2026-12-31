@@ -61,6 +61,7 @@ class Settings:
     backup_keep: int = 14                       # KEEPSAKE_BACKUP_KEEP
     backup_daily: bool = True                   # KEEPSAKE_BACKUP_DAILY
     backup_dm_owner: bool = False               # KEEPSAKE_BACKUP_DM_OWNER
+    seed_lock: bool = True                      # KEEPSAKE_SEED_LOCK (off = no pre-lock)
     db_enabled: bool = True                     # KEEPSAKE_DB (off = JSON only)
     daily_memory_channel_id: int | None = None  # KEEPSAKE_DAILY_MEMORY_CHANNEL_ID
     http_timeout: float = 15.0                  # KEEPSAKE_HTTP_TIMEOUT
@@ -82,7 +83,8 @@ class Settings:
             return "allowlist (owners only)"
         if self.user_ids:
             return "allowlist (users)"
-        return "open private-server mode (no allowlist set)"
+        return ("locked to the two people (seed)" if self.seed_lock
+                else "open private-server mode (seed lock off)")
 
 
 def load_settings(env: dict | None = None) -> Settings:
@@ -129,6 +131,7 @@ def load_settings(env: dict | None = None) -> Settings:
         backup_keep=_int_env(env, "KEEPSAKE_BACKUP_KEEP", 14, 1, 365, problems),
         backup_daily=_bool_env(env, "KEEPSAKE_BACKUP_DAILY", True),
         backup_dm_owner=_bool_env(env, "KEEPSAKE_BACKUP_DM_OWNER", False),
+        seed_lock=_bool_env(env, "KEEPSAKE_SEED_LOCK", True),
         db_enabled=_bool_env(env, "KEEPSAKE_DB", True),
         daily_memory_channel_id=channel_id,
         http_timeout=float(_int_env(env, "KEEPSAKE_HTTP_TIMEOUT", 15, 2, 60, problems)),

@@ -15,6 +15,7 @@ from unittest import mock
 
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="keepsake-v102-")
 os.environ.setdefault("DISCORD_TOKEN", "x")
+os.environ["KEEPSAKE_SEED_LOCK"] = "off"  # fake users in tests
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import logic  # noqa: E402
