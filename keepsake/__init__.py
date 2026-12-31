@@ -7,4 +7,4 @@ store with JSON migration, backups, expiring-link refresh, unified
 search records, and health diagnostics.
 """
 
-__version__ = "10.3.0"
+__version__ = "10.3.1"

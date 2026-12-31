@@ -771,6 +771,18 @@ def human_member_ids(guild: discord.Guild) -> list[int]:
 
 
 def is_authorized(user_id) -> bool:
+    # The two seeded people can never be locked out — not by an
+    # operator allowlist, not by a stored lock pair.
+    if v103_mod.seed_role(user_id) is not None:
+        return True
+    # The server owner can never be locked out of their own bot;
+    # they can always get in and fix the lock with /lock.
+    try:
+        if any(int(user_id) == int(g.owner_id) for g in bot.guilds
+               if g.owner_id):
+            return True
+    except (TypeError, ValueError):
+        pass
     if AUTH.configured:
         return AUTH.is_authorized(user_id)
     allowed = v103_mod.lock_allows(load_v103(), user_id)
@@ -781,8 +793,11 @@ def is_authorized(user_id) -> bool:
 
 def is_sensitive_user(user_id, guild=None) -> bool:
     owner_id = guild.owner_id if guild is not None else None
+    if v103_mod.seed_role(user_id) == "owner":
+        return True
     if AUTH.configured:
-        return AUTH.is_owner(user_id, owner_id)
+        return AUTH.is_owner(user_id, owner_id) or (
+            owner_id is not None and int(user_id) == int(owner_id))
     try:
         uid = int(user_id)
     except (TypeError, ValueError):
