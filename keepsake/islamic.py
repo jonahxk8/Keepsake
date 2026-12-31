@@ -104,7 +104,8 @@ def parse_hadith(entry) -> dict | None:
     slug = entry.get("collection") or ""
     return {
         "collection": slug,
-        "collection_name": HADITH_COLLECTIONS.get(slug, slug),
+        "collection_name": HADITH_COLLECTIONS.get(
+            slug, slug).replace("`", "'"),
         "book": str(entry.get("bookNumber") or ""),
         "number": str(entry.get("hadithNumber") or ""),
         "chapter": logic.clean_translation(
@@ -154,7 +155,8 @@ def parse_sunnah_hadith(payload, collection: str, number) -> dict | None:
             grades.append(f"{grade['grade']}" + (f" ({by})" if by else ""))
     return {
         "collection": collection,
-        "collection_name": HADITH_COLLECTIONS.get(collection, collection),
+        "collection_name": HADITH_COLLECTIONS.get(
+            collection, collection).replace("`", "'"),
         "book": str(payload.get("bookNumber") or ""),
         "number": str(payload.get("hadithNumber") or number),
         "chapter": logic.clean_translation(
@@ -173,7 +175,8 @@ def format_hadith(hadith: dict, limit: int = 3500) -> tuple[str, str]:
     carries it; Bukhari/Muslim are sahih by collection and the
     API grades them so."""
     title = f"{hadith['collection_name']} {hadith['number']}".strip()
-    body = logic.truncate_text(hadith["text"], limit)
+    body = logic.truncate_text(
+        hadith["text"].replace("`", "'"), limit)
     meta = [hadith["collection_name"]]
     if hadith.get("book"):
         meta.append(f"book {hadith['book']}")

@@ -1011,6 +1011,16 @@ code — only surah names and verse counts, as metadata.
 
 ## Changelog
 
+- **v10.7.1** — /ask live-failure fix: emotional/wellbeing
+  domain (crying, overthinking/anxiety, sadness, grief,
+  loneliness, stress, heartbreak, guilt, fear, low iman,
+  motivation, sleep, patience, gratitude, self-worth) so
+  personal questions are never routed to a ruling topic;
+  generic words ("stop", "make") and short why/how questions
+  can no longer force or inherit a topic; evidence renders as
+  clean plain text (no code spans), long hadith truncate at
+  sentence boundaries, and the References line matches the
+  evidence actually displayed.
 - **v10.7.0** — Keepsake's own Islam engine, flagship build, and
   a replay button, and English-letter follow-along (transliteration
   line plus the matching translation word underlined in sync

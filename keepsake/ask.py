@@ -568,6 +568,14 @@ _DEEP = re.compile(
     r"evidence|proof|history|meaning|wisdom behind|"
     r"tell me about|everything about)\b", re.I)
 
+_WELLBEING = re.compile(
+    r"\b(cry|crying|tears|weep\w*|overthink\w*|anxiety|anxious|worry|"
+    r"worrying|sad|sadness|depress\w*|grief|grieving|lonely|alone|"
+    r"stress|stressed|overwhelmed|heartbreak|heartbroken|guilt|"
+    r"guilty|ashamed|scared|afraid|fear|jealous|envy|lazy|"
+    r"motivation|insomnia|hopeless|worthless|numb|empty|"
+    r"low iman|distant from allah|hard heart|waswasa)\b", re.I)
+
 _STOPWORDS = {
     "what", "does", "islam", "say", "about", "the", "a", "an", "in",
     "on", "of", "for", "to", "is", "are", "why", "do", "muslims",
@@ -576,12 +584,24 @@ _STOPWORDS = {
     "from", "it", "its", "be", "can", "you", "i", "we", "they",
     "islamic", "muslim", "allah", "prophet", "muhammad", "really",
     "actually", "just", "like", "get", "got", "know", "want",
+    "how", "when", "where", "who", "whom", "make", "makes",
+    "stop", "keep", "help", "become", "leave", "avoid",
+    "prevent", "change", "feel", "feeling", "feels", "think",
+    "should", "would", "could", "will", "shall", "may",
+    "might", "must", "let", "give", "take", "going", "come",
+    "see", "look", "find", "way", "ways", "thing", "things",
+    "something", "someone", "anyone", "everyone", "anything",
+    "everything", "nothing", "happen", "happens", "happened",
 }
 
+# NOTE: bare "why"/"how" questions are NEW questions ("why do
+# we cry" must never resolve to the previous topic — live
+# failure 2026-12-31). Only explicit continuation markers and
+# bare follow-up words resolve against memory.
 _FOLLOWUP = re.compile(
-    r"^(what about|and|also|source|sources|proof|evidence|"
-    r"more|explain more|more detail|why|how so|really|ok but|but|"
-    r"go on|continue|elaborate)\b", re.I)
+    r"^(what about|and also|also|source|sources|proof|evidence|"
+    r"more detail|explain more|how so|ok but|but what|go on|"
+    r"continue|elaborate)\b", re.I)
 
 # Arabic-script and transliteration/slang variants -> canonical
 # English topic words, so صلاة / salat / namaz / salaah all land
@@ -610,7 +630,7 @@ _ARABIC_WORDS = {
     "إحسان": "ihsan", "نفاق": "hypocrisy", "كفر": "kufr",
     "غسل": "ghusl", "تيمم": "tayammum", "جنازة": "janazah funeral",
     "ميراث": "inheritance", "صدقة": "sadaqah charity",
-    "أذكار": "adhkar", "وتر": "witr", "تهجد": "tahajjud",
+    "أذكار": "adhkar", "الصباح": "morning", "المساء": "evening", "وتر": "witr", "تهجد": "tahajjud",
     "تراويح": "taraweeh", "اعتكاف": "itikaf",
     "ليلة القدر": "laylat qadr", "عرفات": "arafah",
     "سحور": "suhoor", "إفطار": "iftar", "فجر": "fajr",
@@ -627,7 +647,9 @@ _ARABIC_WORDS = {
     "يس": "ya sin", "ملك": "mulk", "إخلاص": "ikhlas",
     "لماذا": "why", "كيف": "how", "ما": "what", "هل": "is",
     "حكم": "ruling", "يجوز": "allowed halal", "القلق": "anxiety",
-    "الحزن": "grief anxiety", "هي": "", "هو": "",
+    "الحزن": "sadness grief", "بكاء": "crying tears",
+    "قلق": "anxiety overthinking", "وحدة": "loneliness alone",
+    "خوف": "fear scared", "ذنب": "guilt sin", "اكتئاب": "depression sadness", "هي": "", "هو": "",
 }
 _VARIANTS = {
     "salat": "salah", "salaah": "salah", "namaz": "salah",
@@ -682,6 +704,9 @@ _VARIANTS = {
     "u": "you", "ur": "your", "wanna": "want to", "gonna": "going to",
     "aint": "is not", "dont": "do not", "cant": "cannot",
     "isnt": "is not", "doesnt": "does not",
+    "apostate": "apostasy", "apostates": "apostasy",
+    "overthink": "overthinking", "overthinks": "overthinking",
+    "anxious": "anxiety", "stressed": "stress", "scared": "fear",
 }
 
 
@@ -710,23 +735,25 @@ def detect_language(text: str) -> str:
 
 
 def classify(question: str) -> str:
-    """Intent: bait | comparison | ruling | dua | hadith | verse |
-    misconception | general."""
+    """Intent: bait | comparison | wellbeing | ruling | dua |
+    hadith | verse | misconception | general."""
     text = normalize(question)
     if _BAIT.search(question or "") or _BAIT.search(text):
         return "bait"
     if _COMPARISON.search(text):
         return "comparison"
-    if _RULING.search(text) and re.search(
-            r"\b(haram|halal|allowed|sin|divorce|talaq|permissible|"
-            r"makruh|obligatory)\b", text):
-        return "ruling"
     if _DUA.search(text):
         return "dua"
     if _HADITH.search(text):
         return "hadith"
     if _VERSE.search(text):
         return "verse"
+    if _WELLBEING.search(text):
+        return "wellbeing"
+    if _RULING.search(text) and re.search(
+            r"\b(haram|halal|allowed|sin|divorce|talaq|permissible|"
+            r"makruh|obligatory)\b", text):
+        return "ruling"
     if _MISCONCEPTION.search(text):
         return "misconception"
     return "general"
@@ -750,8 +777,26 @@ def _phrase_score(phrase: str, text: str, words: set) -> float:
     if hits == len(phrase_words) and len(phrase_words) > 1:
         return len(phrase) * 0.7
     if hits and len(phrase_words) == 1:
-        return len(phrase)
+        # A multi-word phrase reduced by stopword filtering to
+        # one word ("allah forgive me" -> "forgive") scores as
+        # that word alone, never as the whole phrase.
+        return float(len(phrase_words[0]))
     return 0.0
+
+
+_GENERIC_WORDS = {
+    "stop", "start", "make", "makes", "keep", "help", "become",
+    "leave", "avoid", "prevent", "control", "change", "doing",
+    "things", "thing", "people", "person", "really", "always",
+    "never", "every", "about", "after", "before", "going",
+    "getting", "feel", "feeling", "feels", "think", "thinking",
+    "know", "want", "need", "good", "better", "best", "right",
+    "wrong", "life", "time", "world", "islam", "muslim",
+    "allah", "prophet", "quran", "hadith", "dua", "sin",
+    "sins", "haram", "halal", "happen", "happens",
+    "something", "someone", "anyone", "everyone", "anything",
+    "everything", "nothing", "friend", "friends", "family",
+}
 
 
 def pack_entry(question: str) -> tuple[str, dict] | tuple[None, None]:
@@ -770,22 +815,37 @@ def pack_entry(question: str) -> tuple[str, dict] | tuple[None, None]:
             best, best_score = (key, entry), score
     if best and best_score >= 4:
         return best
-    # Fuzzy pass for misspellings ("zakaat", "hijabb", "ramdan").
-    content = [w for w in words if w not in _STOPWORDS and len(w) >= 4]
+    # Fuzzy pass for misspellings ("hijabb", "ramdan"). Guards,
+    # learned live: a generic verb ("stop", "make", "help") or
+    # an exact word inside a longer match phrase ("stop" in
+    # "stop sinning") must never force a topic, and below the
+    # confidence bar we return nothing rather than guessing —
+    # the caller then answers from closest cited evidence.
+    content = [w for w in words if w not in _STOPWORDS
+               and len(w) >= 5 and w not in _GENERIC_WORDS]
     if not content:
         return (None, None)
     best, best_ratio = None, 0.0
     for key, entry in KNOWLEDGE.items():
         for phrase in entry["match"]:
-            for phrase_word in phrase.split():
-                if len(phrase_word) < 4:
+            phrase_words = phrase.split()
+            for phrase_word in phrase_words:
+                if len(phrase_word) < 5 or phrase_word in _GENERIC_WORDS:
                     continue
                 for word in content:
+                    if word == phrase_word and len(phrase_words) > 1:
+                        continue
                     ratio = difflib.SequenceMatcher(
                         None, word, phrase_word).ratio()
+                    # Stem forms: contradict/contradictions,
+                    # forgive/forgiveness.
+                    shorter, longer = sorted(
+                        (word, phrase_word), key=len)
+                    if len(shorter) >= 6 and longer.startswith(shorter):
+                        ratio = max(ratio, 0.9)
                     if ratio > best_ratio:
                         best, best_ratio = (key, entry), ratio
-    if best and best_ratio >= 0.82:
+    if best and best_ratio >= 0.85:
         return best
     return (None, None)
 
@@ -801,10 +861,14 @@ def pack_entries(question: str, limit: int = 3) -> list:
             score = max(score, _phrase_score(phrase, text, words))
         if score >= 6:
             scored.append((score, key, entry))
-    scored.sort(key=lambda item: -item[0])
+    scored.sort(key=lambda item: (-item[0], -len(item[2]["answer"])))
     out, seen = [], set()
     for _score, key, entry in scored:
         if key in seen:
+            continue
+        # Near-duplicate topics ("zakat" vs "zakat rules"):
+        # keep only the stronger/detailed one.
+        if any(key in other or other in key for other in seen):
             continue
         seen.add(key)
         out.append((key, entry))
@@ -848,6 +912,13 @@ _SYNONYMS = {
     "gambling": "maysir betting", "music": "singing instruments",
     "dogs": "dog animal", "images": "pictures statues",
     "knowledge": "ilm learning", "ignorance": "jahiliyyah",
+    "cry": "tears weep grief", "crying": "tears weep",
+    "overthinking": "anxiety worry waswasa",
+    "anxiety": "worry grief refuge", "sad": "grief sorrow",
+    "lonely": "alone companionship", "stress": "hardship ease",
+    "guilt": "repentance mercy forgiveness",
+    "fear": "afraid refuge trust", "lazy": "incapacity strive",
+    "sleep": "rest night", "heartbreak": "loss grief patience",
 }
 
 
@@ -976,38 +1047,77 @@ def wants_more_detail(question: str) -> bool:
         r"in detail|full explanation)\b", normalize(question)))
 
 
-def _evidence_lines(evidence: dict, deep: bool = False) -> list:
-    lines = []
+def _clean_evidence_text(text: str) -> str:
+    """Plain clean text for embeds: backticks (e.g. in
+    "Jami` at-Tirmidhi") open Discord code spans and turn the
+    whole hadith into grey blocks — strip markdown markers and
+    collapse whitespace."""
+    text = (text or "").replace("`", "'")
+    text = re.sub(r"[*_~]{1,3}", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _truncate_sentence(text: str, limit: int) -> str:
+    """Truncate at a sentence boundary where possible."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    ends = [m.end() for m in re.finditer(r"[.!?][\"']?\s", cut)]
+    if ends and ends[-1] >= limit * 0.55:
+        return cut[:ends[-1]].strip() + " …"
+    return cut.rsplit(" ", 1)[0].strip() + "…"
+
+
+def _evidence_items(evidence: dict, deep: bool = False):
+    """(lines, references) — references are built from exactly
+    the evidence displayed, never from the entry citation list
+    (live failure: evidence showed Tirmidhi 2308 while the
+    References line listed 2499 + Muslim 2747)."""
+    lines, refs = [], []
     for ayah in (evidence.get("ayahs") or [])[:4 if deep else 3]:
-        translation = (ayah.get("translation") or "").strip()
+        translation = _clean_evidence_text(ayah.get("translation") or "")
         if translation:
             lines.append(f"Quran {ayah['key']}: \"{translation}\"")
+            refs.append(f"Quran {ayah['key']}")
         elif ayah.get("arabic"):
             lines.append(f"Quran {ayah['key']}: {ayah['arabic']}")
+            refs.append(f"Quran {ayah['key']}")
     for hadith in (evidence.get("hadith") or [])[:3 if deep else 2]:
         grade = (f" · grade: {', '.join(hadith['grades'])}"
                  if hadith.get("grades") else "")
-        text = hadith["text"]
-        limit = 650 if deep else 420
-        if len(text) > limit:
-            text = text[:limit - 3].rsplit(" ", 1)[0] + "…"
+        name = _clean_evidence_text(hadith["collection_name"])
+        text = _truncate_sentence(
+            _clean_evidence_text(hadith["text"]),
+            650 if deep else 420)
         lines.append(
-            f"{hadith['collection_name']} {hadith['number']}{grade}: "
-            f"\"{text}\"")
+            f"{name} {hadith['number']}{grade}: \"{text}\"")
+        refs.append(f"{name} {hadith['number']}")
     for dua in (evidence.get("duas") or [])[:2]:
-        text = dua.get("translation") or dua.get("arabic") or ""
-        if len(text) > 420:
-            text = text[:417].rsplit(" ", 1)[0] + "…"
-        lines.append(f"Hisn al-Muslim ({dua.get('category', 'dua')}): "
-                     f"\"{text}\"")
+        text = _truncate_sentence(_clean_evidence_text(
+            dua.get("translation") or dua.get("arabic") or ""), 420)
+        if text:
+            lines.append(
+                f"Hisn al-Muslim ({dua.get('category', 'dua')}): "
+                f"\"{text}\"")
+            refs.append("Hisn al-Muslim")
     for item in (evidence.get("tafsir") or [])[:1]:
-        text = item.get("text", "")
-        if len(text) > 600:
-            text = text[:597].rsplit(" ", 1)[0] + "…"
-        lines.append(
-            f"Tafsir on Quran {item['key']} "
-            f"({item.get('name', 'tafsir')}): {text}")
-    return lines
+        text = _truncate_sentence(
+            _clean_evidence_text(item.get("text", "")), 600)
+        if text:
+            name = item.get("name", "tafsir")
+            lines.append(
+                f"Tafsir on Quran {item['key']} ({name}): {text}")
+            refs.append(f"{name} on Quran {item['key']}")
+    seen, unique_refs = set(), []
+    for ref in refs:
+        if ref not in seen:
+            seen.add(ref)
+            unique_refs.append(ref)
+    return lines, unique_refs
+
+
+def _evidence_lines(evidence: dict, deep: bool = False) -> list:
+    return _evidence_items(evidence, deep=deep)[0]
 
 
 def compose(question: str, intent: str, entry: dict | None,
@@ -1031,15 +1141,23 @@ def compose(question: str, intent: str, entry: dict | None,
             lines.append("")
             lines.append("Where scholars differ: "
                          + entry["differences"])
-    evidence_lines = _evidence_lines(evidence or {}, deep=deep)
+    evidence_lines, references = _evidence_items(
+        evidence or {}, deep=deep)
     if evidence_lines:
         if lines:
             lines.append("")
         lines.append("Evidence:")
         lines.extend(f"• {line}" for line in evidence_lines)
-    if entry and entry.get("citations"):
+    if references:
         lines.append("")
-        lines.append("References: " + " · ".join(entry["citations"]))
+        lines.append("References: " + " · ".join(references))
+    elif entry and entry.get("citations"):
+        # No retrieved evidence to display (fetch failed): label
+        # the pack citations as Sources, never as References to
+        # evidence that is not shown.
+        lines.append("")
+        lines.append("Sources: " + " · ".join(
+            _clean_evidence_text(c) for c in entry["citations"]))
     if not lines:
         return ("I don't have a solid cited answer for that exact "
                 "question yet, and I'd rather say so than make "

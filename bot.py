@@ -10317,15 +10317,22 @@ async def _ask_retrieve(question: str, entry: dict | None,
             slug = islamic_mod.collection_slug(match.group(1))
             if slug:
                 try:
-                    payload = await fetch_islamic(
-                        "/hadith/search",
-                        {"q": match.group(2), "collection": slug,
-                         "limit": 20}, cache_hours=24 * 7)
-                    found = next(
-                        (h for h in (islamic_mod.parse_hadith_search(
-                            payload) if payload else [])
-                         if h["collection"] == slug
-                         and h["number"] == match.group(2)), None)
+                    found = await fetch_sunnah_hadith(
+                        slug, match.group(2))
+                    if found is None:
+                        payload = await fetch_islamic(
+                            "/hadith/search",
+                            {"q": (entry or {}).get("search")
+                             or match.group(2),
+                             "collection": slug, "limit": 20},
+                            cache_hours=24 * 7)
+                        found = next(
+                            (h for h in (
+                                islamic_mod.parse_hadith_search(
+                                    payload) if payload else [])
+                             if h["collection"] == slug
+                             and h["number"] == match.group(2)),
+                            None)
                     if found:
                         found = dict(found, cited=True)
                         evidence["hadith"].append(found)

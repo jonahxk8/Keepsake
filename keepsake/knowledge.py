@@ -698,7 +698,7 @@ KNOWLEDGE_EXTRA.update({
          "Jami` at-Tirmidhi 747"],
         "fast Monday Thursday deeds presented expiates"),
     "zakat rules": _e(
-        ["what is zakat", "zakat rules", "nisab", "zakat on gold", "zakat gold", "zakat money",
+        ["zakat", "what is zakat", "zakat rules", "nisab", "zakat on gold", "zakat gold", "zakat money",
          "who receives zakat", "zakat calculator"],
         "Zakat is due on money, gold, silver and trade goods held a "
         "lunar year above nisab (85g gold equivalent), at 2.5%. It "
@@ -1608,7 +1608,8 @@ KNOWLEDGE_EXTRA.update({
         ["Sahih al-Bukhari 6005", "Quran 107:1-3", "Quran 93:9"],
         "orphan do not oppress feeding poor"),
     "forgiveness people": _e(
-        ["forgiving people", "forgive others islam", "holding grudge",
+        ["forgiving people", "forgive others islam", "forgive someone",
+         "forgive others", "holding grudge",
          "reconcile muslims"],
         "Forgiving people is the character of the God-fearing: "
         "restrain anger, pardon people, Allah loves the doers of "
@@ -1633,7 +1634,7 @@ KNOWLEDGE_EXTRA.update({
         ["Quran 13:28", "Sahih al-Bukhari 6406", "Sahih Muslim 2702"],
         "hearts rest remembrance Allah light tongue heavy scale"),
     "dua etiquette": _e(
-        ["dua etiquette", "how make dua", "dua accepted", "dua not answered",
+        ["dua etiquette", "make dua", "dua accepted", "dua not answered",
          "best times dua"],
         "Dua is worship itself. Its etiquette: begin with praise "
         "and salawat, raise hands, face qibla, ask with certainty "
@@ -2285,4 +2286,429 @@ KNOWLEDGE_EXTRA.update({
         "companionship with the Prophet ﷺ in Paradise.",
         ["Quran 33:5", "Sahih al-Bukhari 6005"],
         "call adopted fathers names just orphan sponsor"),
+})
+
+# ------------------------------------------------------ wellbeing
+# Emotional/personal questions get their own domain so they are
+# never swallowed by a ruling topic (live failure 2026-12-31:
+# "why do we cry" and "how to stop overthinking" both returned
+# the tawbah answer). Warm tone, practical steps, cited.
+KNOWLEDGE_EXTRA.update({
+    "crying tears": _e(
+        ["why do we cry", "why do i cry", "cry so much", "crying islam",
+         "why am i crying", "tears islam", "weeping islam", "cry a lot",
+         "crying in prayer", "tears in dua", "is crying weak",
+         "crying is weakness", "men cry islam", "prophet cried"],
+        "Crying is not weakness and it is not un-Islamic — it is "
+        "part of how Allah made us: \"He is the One who makes you "
+        "laugh and weep\" (Quran 53:43). The Prophet ﷺ cried openly: "
+        "at the death of his son Ibrahim his eyes shed tears and he "
+        "said the heart grieves and the eyes weep, but we say only "
+        "what pleases our Lord. Ya'qub wept over Yusuf until his "
+        "eyes whitened from grief, and he was still a prophet "
+        "beloved to Allah. Tears come from mercy, grief, love, "
+        "relief, exhaustion and awe of Allah — the Quran praises "
+        "those who fall down weeping when His verses are recited. "
+        "What Islam regulates is not tears but despair and wailing "
+        "that rejects Allah's decree. If you are crying a lot "
+        "lately, that is information, not failure: rest, talk to "
+        "someone you trust, make dua in that soft state — a "
+        "broken heart turning to Allah is close to Him — and if "
+        "the sadness underneath does not lift, getting support "
+        "or professional help is part of taking the means Allah "
+        "gave us.",
+        ["Quran 53:43", "Quran 12:84", "Sahih al-Bukhari 1303",
+         "Quran 19:58"],
+        "eyes shed tears heart grieves weep mercy",
+        detail="There are different kinds of tears in the texts: "
+               "tears of mercy (the Prophet ﷺ weeping over a dying "
+               "child and saying Allah shows mercy to the merciful), "
+               "tears of grief (Ya'qub, and the Prophet ﷺ at graves "
+               "and at the deaths of Khadijah and Abu Talib in the "
+               "Year of Sorrow), tears of fear and love of Allah "
+               "(the seven shaded on the Day of Judgement include "
+               "one who remembered Allah alone and his eyes flowed), "
+               "and tears of joy and relief. None of these lower a "
+               "person. What is prohibited is niyahah — loud wailing "
+               "and tearing at oneself in rejection — not quiet "
+               "tears. Practically: let yourself cry, then wash your "
+               "face, make wudu, pray two rak'ahs and pour it out to "
+               "Allah the way Ya'qub did: \"I only complain of my "
+               "suffering and my grief to Allah\" (12:86)."),
+    "overthinking anxiety": _e(
+        ["overthinking", "stop overthinking", "cant stop thinking",
+         "can't stop thinking", "thinking too much", "waswasa",
+         "waswas", "anxious thoughts", "worrying all the time",
+         "worry too much", "mind wont stop", "racing thoughts",
+         "overthink everything", "how to stop worrying",
+         "anxiety overthinking"],
+        "Overthinking is usually the mind trying to protect you by "
+        "rehearsing every outcome — and Islam treats that loop "
+        "with both worship and practical means. Allah says hearts "
+        "find rest in His remembrance (13:28), and the Prophet ﷺ "
+        "taught a specific dua seeking refuge from anxiety, grief, "
+        "incapacity and laziness. He also taught the mindset: "
+        "strive for what benefits you, seek Allah's help, do not "
+        "give up, and if something happens do not say \"if only I "
+        "had…\" — that opens the door to Shaytan; say \"Allah "
+        "decreed, and what He willed happened.\" Practically: name "
+        "the worry in one sentence, ask what is actually in your "
+        "control today, do that one step, then hand the rest to "
+        "Allah in dua and deliberately move your body — walk, "
+        "wudu, prayer, dhikr out loud. Waswasa (whispered doubts, "
+        "especially in worship) is answered by seeking refuge, "
+        "not engaging the thought, and continuing the act. If "
+        "anxiety is constant, physical, or stopping you sleeping "
+        "and functioning, therapy and medical help are not a lack "
+        "of faith — seeking treatment is itself from the Sunnah.",
+        ["Quran 13:28", "Sahih al-Bukhari 6369", "Quran 2:286"],
+        "hearts rest remembrance Allah refuge anxiety grief",
+        detail="A pattern that helps many people: (1) catch the "
+               "loop early and say a'udhu billahi min ash-shaytan "
+               "ir-rajim; (2) write the fear down — on paper it is "
+               "usually one fear, not fifty; (3) separate qadr from "
+               "responsibility: your job is the means, outcomes are "
+               "Allah's (65:3 — whoever relies on Allah, He is "
+               "enough for him); (4) set a worry window and outside "
+               "it return to dhikr or the task in front of you; "
+               "(5) guard sleep, caffeine and doom-scrolling, which "
+               "feed the loop. The Prophet ﷺ himself sought refuge "
+               "from anxiety regularly, so asking Allah about it is "
+               "following him, not failing at faith."),
+    "sadness depression": _e(
+        ["i feel sad", "feeling sad", "sad all the time", "so sad",
+         "depressed", "depression", "feel empty", "feeling numb",
+         "no joy", "crying everyday", "why am i sad", "sadness islam",
+         "feel down", "low mood", "hopeless"],
+        "Sadness is not a faith defect. The Prophet ﷺ had a Year "
+        "of Sorrow; Ya'qub grieved for years; and Surah ad-Duha "
+        "was revealed to a Prophet ﷺ who felt abandoned: \"Your "
+        "Lord has not forsaken you, nor does He hate you\" (93:3). "
+        "Allah pairs hardship with ease twice over — \"indeed, "
+        "with hardship comes ease\" (94:5-6) — meaning ease is "
+        "inside the hardship, not only after it. What helps in "
+        "the Sunnah pattern: complain to Allah like Ya'qub did "
+        "(12:86), keep the five prayers even when they feel flat "
+        "(they are the rope, not a reward for feeling good), "
+        "morning/evening adhkar, sunlight, movement, people who "
+        "love you, and small consistent deeds. Depression as an "
+        "illness is real and treatable: the Prophet ﷺ said Allah "
+        "sent down no disease without its cure, so therapy and "
+        "medication sit alongside dua, not against it. If you "
+        "ever feel you might harm yourself, please reach out "
+        "right away to someone you trust or a professional — "
+        "your life is an amanah and getting help is part of "
+        "protecting it.",
+        ["Quran 93:3", "Quran 94:5", "Quran 12:86",
+         "Sahih al-Bukhari 5678"],
+        "Lord not forsaken hardship ease complain grief Allah",
+        detail="Distinguish a sad season from clinical depression: "
+               "if low mood, loss of interest, broken sleep/appetite "
+               "and exhaustion persist most days for weeks, treat it "
+               "like any illness and get assessed. Spiritually, do "
+               "not measure Allah's love by your feelings — feelings "
+               "lag behind reality in illness. Keep worship small "
+               "and unbroken rather than intense and abandoned: the "
+               "most beloved deeds are the most consistent, even if "
+               "small."),
+    "grief loss": _e(
+        ["grief islam", "lost someone", "someone died", "death of loved",
+         "grieving", "miss someone who died", "bereavement",
+         "lost my mother", "lost my father", "lost my friend",
+         "how to cope with loss", "grief over death"],
+        "Grief is the price of love, and Islam never asks you to "
+        "pretend it does not hurt. The Prophet ﷺ lost Khadijah, "
+        "Abu Talib, six of his seven children, and Hamzah, and he "
+        "wept at graves and at deathbeds. What he taught is the "
+        "frame around the pain: \"Indeed we belong to Allah, and "
+        "indeed to Him we return\" (2:156), patience that does not "
+        "mean silence, and a dua for calamity asking Allah to "
+        "reward the affliction and replace the loss with something "
+        "better. Allah promises the patient their reward without "
+        "measure, and He tests with fear, hunger and loss "
+        "specifically to honour those who endure (2:155). "
+        "Practically: let people carry you for a while, give "
+        "sadaqah for the one you lost, make dua for them by name, "
+        "visit the grave if it softens your heart, and expect "
+        "grief to come in waves rather than a straight line. "
+        "Missing them is not weak iman; it is love with nowhere "
+        "to go yet, and Allah knows exactly where they are.",
+        ["Quran 2:155", "Quran 2:156", "Sahih al-Bukhari 1303"],
+        "belong Allah return patient reward loss test"),
+    "loneliness": _e(
+        ["lonely", "feel alone", "feeling alone", "no friends",
+         "loneliness islam", "nobody cares", "feel isolated",
+         "all alone", "no one understands me"],
+        "Feeling alone is painful, and the Quran speaks straight "
+        "to it: Allah is closer to you than your jugular vein and "
+        "knows what your soul whispers (50:16); when His servants "
+        "ask about Him He says \"I am near; I respond to the call "
+        "of the caller when he calls Me\" (2:186); and to the "
+        "Prophet ﷺ in the cave, with an army searching for him, "
+        "came the words \"do not grieve; indeed Allah is with us\" "
+        "(9:40). Nearness to Allah is real even when people are "
+        "absent — but Islam also builds community on purpose: "
+        "congregational prayer, visiting, feeding people, keeping "
+        "ties. Practically: anchor one daily point of contact "
+        "(Fajr or Maghrib at the masjid, a class, a walking "
+        "partner), message one person honestly instead of waiting "
+        "to be chosen, and serve somebody — loneliness shrinks "
+        "fastest when you are needed. You are not forgotten by "
+        "the One who made you, and this season is not your whole "
+        "story.",
+        ["Quran 50:16", "Quran 2:186", "Quran 9:40"],
+        "closer jugular vein near respond caller Allah with us"),
+    "stress overwhelm": _e(
+        ["stressed", "stress islam", "overwhelmed", "too much pressure",
+         "cant cope", "burnt out", "burnout", "life is hard",
+         "everything is too much", "pressure exams work"],
+        "When everything piles up, the Quran's anchors are "
+        "capacity and reliance: \"Allah does not burden a soul "
+        "beyond what it can bear\" (2:286) — the load you are "
+        "carrying is, by His measure, carryable, even when it "
+        "does not feel that way; and \"whoever relies upon Allah, "
+        "He is enough for him\" (65:3). The Prophet ﷺ sought "
+        "refuge from anxiety and incapacity in dua, and he rested, "
+        "delegated, and took means. Practically: dump everything "
+        "onto paper, circle the one thing that matters today, do "
+        "it in a small timed block, pray on time as your reset "
+        "points, sleep like it is worship (because recovering to "
+        "worship is), and tell someone the truth about how much "
+        "you are carrying. Tawakkul is not doing nothing — it is "
+        "doing your part and refusing to carry Allah's part too.",
+        ["Quran 2:286", "Quran 65:3", "Sahih al-Bukhari 6369"],
+        "not burden soul beyond capacity relies Allah enough"),
+    "heartbreak": _e(
+        ["heartbreak", "heartbroken", "broke my heart", "breakup islam",
+         "she left me", "he left me", "rejected love", "unrequited",
+         "miss my ex", "relationship ended"],
+        "Heartbreak hurts in the body, not just the mind, and "
+        "Islam does not mock that. Allah, who made hearts, says "
+        "you may dislike a thing while it is good for you, and "
+        "love a thing while it is bad for you — and Allah knows "
+        "while you do not (2:216). That is not a cold dismissal; "
+        "it is a promise that this closed door is seen by the One "
+        "who sees the whole road. The Prophet ﷺ knew loss of "
+        "people he loved deeply and grieved them honestly. What "
+        "helps: cut the contact that reopens the wound, do not "
+        "stalk their life online, pour the ache into dua at night "
+        "instead of messages you will regret, keep prayer and "
+        "routine, train your body, and let time plus Allah do "
+        "what arguments cannot. Whoever leaves something for "
+        "Allah, He replaces it with better — and sometimes the "
+        "better is first a stronger, cleaner heart of your own.",
+        ["Quran 2:216", "Quran 65:3", "Quran 94:5"],
+        "dislike thing good love bad Allah knows hardship ease"),
+    "guilt shame": _e(
+        ["feel guilty", "guilt islam", "ashamed of myself", "shame sin",
+         "hate myself for sin", "cant forgive myself",
+         "feel like a bad muslim", "dirty from sin", "guilty conscience"],
+        "Guilt that pushes you back to Allah is a mercy; shame "
+        "that convinces you Allah is done with you is Shaytan's "
+        "voice wearing religious clothes. Allah addresses the "
+        "worst sinners directly: \"O My servants who have "
+        "transgressed against themselves, do not despair of "
+        "Allah's mercy; indeed Allah forgives all sins\" (39:53). "
+        "And He promises that those who repent, believe and do "
+        "righteous deeds have their evil deeds replaced with good "
+        "(25:70) — replaced, not just erased. The Prophet ﷺ "
+        "said Allah stretches out His hand at night for the one "
+        "who sinned by day, and by day for the one who sinned by "
+        "night. So the move is specific, not vague self-hatred: "
+        "name the sin to Allah, stop it, regret it, resolve, "
+        "restore anyone's rights, then do a good deed in the same "
+        "place the sin lived. Your past is a chapter Allah can "
+        "rewrite; it is not your name.",
+        ["Quran 39:53", "Quran 25:70"],
+        "do not despair mercy Allah forgives all sins replaced good"),
+    "fear scared": _e(
+        ["i am scared", "feeling scared", "fear future", "afraid islam",
+         "scared of death", "fear of hell", "terrified", "frightened",
+         "what if something bad happens"],
+        "Fear is human — Musa felt it, the Prophet ﷺ in the cave "
+        "said \"do not grieve, Allah is with us\" (9:40), and the "
+        "angels greet the steadfast with \"do not fear and do not "
+        "grieve\" (41:30). When the believers were told an army "
+        "had gathered against them, fear increased their faith "
+        "and they said: \"Hasbunallah wa ni'mal wakeel — Allah is "
+        "enough for us, and He is the best Disposer of affairs\" "
+        "(3:173). Fear becomes worship when it runs to Allah "
+        "instead of away from Him. Practically: say hasbunallah "
+        "slowly and mean it, make the specific dua for the "
+        "specific fear, take the practical means in front of you, "
+        "and limit the inputs feeding the fear. A healthy fear of "
+        "Allah (khawf) balanced with hope (raja) is exactly the "
+        "state of the believer — neither careless nor despairing.",
+        ["Quran 3:173", "Quran 9:40", "Quran 41:30"],
+        "Allah enough best disposer do not fear grieve angels"),
+    "low iman distant": _e(
+        ["low iman", "iman is low", "feel distant from allah",
+         "far from allah", "lost my iman", "weak iman", "iman boost",
+         "not feeling prayer", "prayer feels empty", "spiritually dead",
+         "heart feels hard", "hard heart"],
+        "Iman rises and falls — the companions themselves feared "
+        "hypocrisy when their hearts felt different at home than "
+        "with the Prophet ﷺ, and he reassured them. A hard or "
+        "distant heart is a signal, not a verdict: Allah asks "
+        "\"Has the time not come for those who believe that their "
+        "hearts become humbled at the remembrance of Allah?\" "
+        "(57:16) — an invitation, not a rejection. The way back "
+        "is small and consistent, not dramatic: the five prayers "
+        "on time even when flat, a page of Quran with meaning, "
+        "morning adhkar, one sin deliberately left, one secret "
+        "good deed, and company that reminds you of Allah. The "
+        "Prophet ﷺ said the most beloved deeds to Allah are the "
+        "most consistent, even if small. Feelings follow actions "
+        "more often than actions follow feelings — start moving "
+        "and let the heart catch up. And Allah is near (2:186) "
+        "even when you cannot feel it; nearness is His promise, "
+        "not your mood.",
+        ["Quran 57:16", "Quran 2:186", "Sahih al-Bukhari 6464"],
+        "hearts humbled remembrance near respond consistent deeds"),
+    "motivation laziness": _e(
+        ["no motivation", "feel lazy", "how to focus", "concentration",
+         "laziness islam", "procrastinate",
+         "procrastination", "cant get up", "no energy deen",
+         "wasting time", "unproductive"],
+        "The Prophet ﷺ sought refuge from incapacity and laziness "
+        "by name, so struggling with motivation puts you in "
+        "prophetic company, not outside the religion. Allah's "
+        "pattern is movement then opening: \"When you have "
+        "finished, stand up [for worship], and to your Lord turn "
+        "your longing\" (94:7-8), and \"man has only what he "
+        "strives for\" (53:39). Practically, shrink the step until "
+        "it is almost silly — wudu only, one page, ten minutes — "
+        "because starting is the hard part and momentum is real. "
+        "Fix the physical first: sleep, phone in another room, "
+        "morning light, movement. Tie the deed to an existing "
+        "anchor (after Fajr, after Maghrib). Make the dua against "
+        "laziness in your own words and mean it. And judge the "
+        "day by one kept promise rather than a perfect schedule; "
+        "consistency compounds.",
+        ["Quran 94:7", "Quran 53:39", "Sahih al-Bukhari 6367"],
+        "finished stand worship strives refuge incapacity laziness"),
+    "sleep insomnia": _e(
+        ["cant sleep", "can't sleep", "insomnia islam", "why do we sleep",
+         "tired all the time", "trouble sleeping",
+         "sleep problems", "wake up at night anxious", "bad dreams sleep"],
+        "Allah made sleep a mercy and a sign: \"We made your sleep "
+        "a means of rest\" (78:9) and the night a covering (25:47). "
+        "The Prophet's ﷺ bedtime pattern is itself a treatment "
+        "for a racing mind: wudu, dusting the bed, lying on the "
+        "right side, Ayat al-Kursi, the last two verses of "
+        "al-Baqarah, al-Mu'awwidhat blown into the hands, and "
+        "\"Bismika Allahumma amutu wa ahya\" — in Your name, O "
+        "Allah, I die and I live. Practically: screens off before "
+        "bed, same wake time (Fajr anchors it), no caffeine late, "
+        "write tomorrow's worries on paper and hand them to Allah "
+        "in dua, and if you wake anxious, dhikr in the dark "
+        "instead of the phone. Persistent insomnia deserves "
+        "medical attention too — rest is part of the amanah of "
+        "your body.",
+        ["Quran 78:9", "Quran 25:47", "Sahih al-Bukhari 6324"],
+        "sleep rest night covering name Allah die live"),
+    "patience hardship": _e(
+        ["going through hard time", "hardship islam", "trials islam",
+         "why is life so hard", "tested by allah", "sabr hardship",
+         "everything going wrong", "difficult time muslim"],
+        "Hardship is not evidence Allah has left you; in the "
+        "Quran it is the opposite — the tested are the addressed. "
+        "\"We will surely test you with fear, hunger, loss of "
+        "wealth, lives and fruits — and give glad tidings to the "
+        "patient\" (2:155). The Prophet ﷺ said the affair of the "
+        "believer is amazing: in ease he is grateful and it is "
+        "good for him, in hardship he is patient and it is good "
+        "for him. Sabr is not numbness: it is holding on to Allah "
+        "while it hurts, complaining to Him rather than about "
+        "Him, and refusing to let pain make you unjust or "
+        "despairing. And the promise is doubled for emphasis: "
+        "with hardship comes ease, with hardship comes ease "
+        "(94:5-6). Name one ease already inside this hardship — "
+        "there is always at least one — and let it carry you to "
+        "the next prayer.",
+        ["Quran 2:155", "Quran 94:5", "Quran 2:156"],
+        "test fear hunger loss glad tidings patient hardship ease"),
+    "gratitude ungrateful": _e(
+        ["ungrateful", "gratitude islam", "how to be happy",
+         "happiness islam", "take blessings for granted",
+         "how to be grateful", "shukr", "compare my life others",
+         "not content life"],
+        "Gratitude is a door Allah Himself opens: \"If you are "
+        "grateful, I will surely increase you\" (14:7), and \"So "
+        "remember Me; I will remember you. Be grateful to Me and "
+        "do not deny Me\" (2:152). Comparison is gratitude's "
+        "thief — the Prophet ﷺ taught looking at those below you "
+        "in worldly matters so you do not belittle Allah's "
+        "blessings, while looking above you in worship. "
+        "Practically: name three specific blessings out loud "
+        "after Fajr (specific beats general — not \"family\" but "
+        "\"my mother's voice on the phone\"), say alhamdulillah "
+        "for the ordinary ones (water, safety, a body that "
+        "works), and turn one blessing into service for someone "
+        "else. Contentment is not pretending you want nothing; "
+        "it is wanting from a full heart instead of an empty one.",
+        ["Quran 14:7", "Quran 2:152"],
+        "grateful increase remember grateful not deny"),
+    "self worth": _e(
+        ["worthless", "hate myself", "not good enough", "low self esteem",
+         "self worth islam", "feel useless", "nobody loves me",
+         "am i a bad person", "feel like failure"],
+        "Your worth was settled before your performance: Allah "
+        "created the human being \"in the best of stature\" (95:4) "
+        "and \"honoured the children of Adam\" (17:70) — honour is "
+        "the default, not a prize for the impressive. And the "
+        "measure Allah uses is not wealth, looks or followers: "
+        "\"the most noble of you in Allah's sight is the most "
+        "righteous of you\" (49:13), a scale where a sincere "
+        "unknown person can outrank a famous one. Feeling like a "
+        "failure usually means measuring yourself by other "
+        "people's highlight reels. Practically: keep one small "
+        "promise to yourself daily and watch self-trust rebuild, "
+        "limit the feeds that grade you, serve someone quietly, "
+        "and talk to yourself the way you would to a friend Allah "
+        "loves — because that is the truth of it. If self-hatred "
+        "is constant or turning toward harming yourself, please "
+        "get professional support; that is strength, not shame.",
+        ["Quran 95:4", "Quran 17:70", "Quran 49:13"],
+        "best stature honoured children Adam most noble righteous"),
+    "anger feelings": _e(
+        ["i am angry", "so angry", "anger issues", "cant control anger",
+         "angry all the time", "lose my temper", "frustrated angry"],
+        "Anger itself is not sin — what it makes you do can be. "
+        "The Prophet ﷺ redefined strength: not the one who "
+        "wrestles people down, but the one who controls himself "
+        "in anger. His prescription is physical and immediate: "
+        "seek refuge with Allah, stay silent, if standing sit "
+        "down, if sitting lie down, and make wudu — anger is from "
+        "Shaytan, created from fire, and water extinguishes fire. "
+        "Allah praises those who restrain anger and pardon people "
+        "(3:134). Practically: no messages, decisions or "
+        "confrontations while your heart is pounding; walk it "
+        "off; then address the actual problem calmly, because "
+        "suppressed anger and exploded anger both cost you. If "
+        "anger is frequent and damaging relationships, learning "
+        "regulation skills or therapy is taking means, and Islam "
+        "honours that.",
+        ["Sahih al-Bukhari 6114", "Quran 3:134"],
+        "strong controls himself anger restrain pardon"),
+    "jealousy feelings": _e(
+        ["jealous of", "jealousy feelings", "envy my friend",
+         "compare myself", "everyone is ahead of me", "hasad feelings"],
+        "Jealousy usually means you want a life that looks like "
+        "theirs — name the actual desire underneath and it "
+        "becomes a dua and a plan instead of poison. Hasad, "
+        "wishing their blessing removed, is what the Prophet ﷺ "
+        "warned eats good deeds like fire eats wood; ghibtah, "
+        "wishing for the like of it without their loss, is "
+        "permitted and even praised in knowledge and charity. "
+        "Allah asks: \"Do they envy people for what Allah has "
+        "given them of His bounty?\" (4:54) — the cure includes "
+        "remembering the Giver distributes with wisdom, and your "
+        "rizq written for you cannot be taken by their success. "
+        "Practically: make dua for the person you envy (it "
+        "breaks the spell), limit watching their life, list your "
+        "own blessings specifically, and turn the envy into one "
+        "concrete step toward your own goal.",
+        ["Quran 4:54", "Sunan Abi Dawud 4903"],
+        "envy people bounty Allah devours good deeds"),
 })

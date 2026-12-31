@@ -219,7 +219,7 @@ NATURAL = [
 ARABIC = [
     ("ما حكم الصلاة", "prayer"),
     ("لماذا نصوم رمضان", "fasting"),
-    ("ما هي الزكاة", "zakat"),
+    ("ما هي الزكاة", "zakat rules"),
     ("حكم الحجاب", "hijab"),
     ("ما هو التوحيد والشرك", "tawhid"),
     ("دعاء القلق والحزن", "dua occasions"),
@@ -317,7 +317,7 @@ class TestEvalCoverage(unittest.TestCase):
             self.assertIsNotNone(entry, question)
             body = ask_mod.compose(
                 question, ask_mod.classify(question), entry, {})
-            self.assertIn("References:", body)
+            self.assertIn("Sources:", body)
 
     def test_debate_questions_calm_cited(self):
         for question in DEBATE:
@@ -325,7 +325,7 @@ class TestEvalCoverage(unittest.TestCase):
             self.assertIsNotNone(entry, question)
             body = ask_mod.compose(
                 question, "misconception", entry, {})
-            self.assertIn("References:", body)
+            self.assertIn("Sources:", body)
             self.assertNotIn("couldn't find", body)
 
     def test_all_entries_cited_and_detailed(self):
@@ -455,3 +455,131 @@ class TestUnderstanding(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+WELLBEING = [
+    ("why do we cry", "crying tears"),
+    ("why do i cry so much", "crying tears"),
+    ("why am i crying", "crying tears"),
+    ("is crying weak in islam", "crying tears"),
+    ("crying in prayer", "crying tears"),
+    ("how to stop overthinking", "overthinking anxiety"),
+    ("cant stop overthinking", "overthinking anxiety"),
+    ("i cant stop thinking", "overthinking anxiety"),
+    ("waswasa in prayer", "overthinking anxiety"),
+    ("worrying all the time", "overthinking anxiety"),
+    ("i feel sad", "sadness depression"),
+    ("sad all the time", "sadness depression"),
+    ("i feel depressed", "sadness depression"),
+    ("feeling numb and empty", "sadness depression"),
+    ("lost my father grief", "grief loss"),
+    ("someone died how to cope with loss", "grief loss"),
+    ("i feel alone", "loneliness"),
+    ("feeling lonely no friends", "loneliness"),
+    ("nobody cares about me", "loneliness"),
+    ("i am so stressed and overwhelmed", "stress overwhelm"),
+    ("burnt out from work", "stress overwhelm"),
+    ("heartbroken she left me", "heartbreak"),
+    ("miss my ex", "heartbreak"),
+    ("i feel guilty and ashamed of myself", "guilt shame"),
+    ("cant forgive myself", "guilt shame"),
+    ("i am scared of the future", "fear scared"),
+    ("afraid of death", "fear scared"),
+    ("my iman is low", "low iman distant"),
+    ("feel distant from allah", "low iman distant"),
+    ("heart feels hard", "low iman distant"),
+    ("no motivation feel lazy", "motivation laziness"),
+    ("procrastinating everything", "motivation laziness"),
+    ("cant sleep at night", "sleep insomnia"),
+    ("insomnia islam", "sleep insomnia"),
+    ("going through a hard time", "patience hardship"),
+    ("why is life so hard", "patience hardship"),
+    ("how to be grateful", "gratitude ungrateful"),
+    ("feel worthless and useless", "self worth"),
+    ("hate myself", "self worth"),
+    ("so angry cant control anger", "anger feelings"),
+    ("jealous of my friend", "jealousy feelings"),
+    ("everyone is ahead of me", "jealousy feelings"),
+]
+
+
+class TestWellbeingLiveFailure(unittest.TestCase):
+    """Regression: 2026-12-31 live screenshot — "why do we cry"
+    and "how to stop overthinking" both returned the tawbah
+    answer, evidence in code spans, References mismatched."""
+
+    def test_wellbeing_variants_route_correctly(self):
+        for question, expected in WELLBEING:
+            key, entry = ask_mod.pack_entry(question)
+            self.assertEqual(key, expected, question)
+            self.assertIsNotNone(entry, question)
+
+    def test_jiahs_exact_questions_distinct_and_on_topic(self):
+        cry_key, cry = ask_mod.pack_entry("why do we cry")
+        over_key, over = ask_mod.pack_entry(
+            "how to stop overthinking")
+        self.assertEqual(cry_key, "crying tears")
+        self.assertEqual(over_key, "overthinking anxiety")
+        self.assertNotEqual(cry["answer"], over["answer"])
+        self.assertIn("cry", cry["answer"].lower())
+        self.assertIn("overthinking", over["answer"].lower())
+        self.assertNotIn("Leaving a sin", cry["answer"])
+        self.assertNotIn("Leaving a sin", over["answer"])
+        self.assertEqual(
+            ask_mod.classify("why do we cry"), "wellbeing")
+        self.assertEqual(
+            ask_mod.classify("how to stop overthinking"),
+            "wellbeing")
+
+    def test_why_question_is_not_a_followup(self):
+        memory = {"topic": "despair mercy",
+                  "question": "how to stop overthinking",
+                  "key": "overthinking anxiety"}
+        self.assertIsNone(
+            ask_mod.resolve_followup("why do we cry", memory))
+        self.assertIsNone(
+            ask_mod.resolve_followup("how do we sleep", memory))
+        self.assertIsNotNone(
+            ask_mod.resolve_followup("source?", memory))
+        self.assertIsNotNone(
+            ask_mod.resolve_followup("what about patience", memory))
+
+    def test_generic_words_do_not_force_topics(self):
+        for question in ("how do i make rice",
+                         "how to make friends",
+                         "why do bad things happen",
+                         "why is the sky blue"):
+            self.assertIsNone(
+                ask_mod.pack_entry(question)[0], question)
+        # ...while the real phrases still land.
+        self.assertEqual(
+            ask_mod.pack_entry("how to stop sinning")[0],
+            "leaving sins addiction")
+        self.assertEqual(
+            ask_mod.pack_entry("how to make dua")[0],
+            "dua etiquette")
+
+    def test_evidence_clean_and_references_match(self):
+        _key, entry = ask_mod.pack_entry("why do we cry")
+        evidence = {
+            "ayahs": [{"key": "53:43",
+                       "translation": "He makes laugh and weep"}],
+            "hadith": [{
+                "collection_name": "Jami` at-Tirmidhi",
+                "number": "2308", "grades": ["Hasan"],
+                "text": ("Uthman would cry at a grave. " * 40)}],
+            "duas": [], "tafsir": []}
+        body = ask_mod.compose(
+            "why do we cry", "wellbeing", entry, evidence)
+        self.assertNotIn("`", body)
+        self.assertIn("References: Quran 53:43 · "
+                      "Jami' at-Tirmidhi 2308", body)
+        self.assertNotIn("2499", body)
+        self.assertNotIn("2747", body)
+
+    def test_no_evidence_labels_sources_not_references(self):
+        _key, entry = ask_mod.pack_entry("why do we cry")
+        body = ask_mod.compose(
+            "why do we cry", "wellbeing", entry, {})
+        self.assertIn("Sources:", body)
+        self.assertNotIn("References:", body)
