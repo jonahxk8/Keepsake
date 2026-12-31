@@ -18,9 +18,20 @@ Every photo posted in #memories is saved automatically — who posted
 it, when, what the caption said, and a link back to the message.
 Photos are grouped by month (`2026-12`).
 
+- `/vault add [photo] [caption] [message link]` — add a photo: tap the
+  `photo` option to pick from your camera roll, or paste a message link
 - `/vault list [month]` — see one month, e.g. `/vault list 2026-12`
 - `/vault search <word>` — search captions, names and dates
-- Prefix: `,vault`, `,vault 2026-12`, `,vault search beach`
+- Prefix: `,vault`, `,vault 2026-12`, `,vault search beach`,
+  `,vault add <message link> [caption]` (camera-roll picking is slash-only)
+
+Camera-roll photos: on `/vault add`, `/home add`, `/pets add`,
+`/sunset add`, `/outfit add`, `/cook done` and `/letter write`, tap
+the `photo` option and pick from your camera roll. If you also paste
+a message link, the picked photo wins. Keepsake re-posts the photo
+into the right channel and saves it against that message, so it
+stays findable after Discord attachment links expire. Photos must
+be images (png/jpg/gif/webp) up to 25 MB.
 
 **2. Photo Journal**
 Add a note to any photo.
@@ -46,7 +57,8 @@ Find, count, and download what is saved.
 **4. Private Letters**
 A sealed letter only the two of you can open.
 
-- `/letter write <text> [photo link]` — posts a sealed letter with an Open button
+- `/letter write <text> [photo] [photo link]` — posts a sealed letter with
+  an Open button; `photo` picks from your camera roll
 - `/letters` — list sealed and opened letters
 - Prefix: `,letter <text>`, `,letters`
 
@@ -94,7 +106,8 @@ it at the same time, then attach your photo to the dish.
 - `/cook add <dish>` — enter one dish (add as many as you like)
 - `/cook list` — see both people's dishes
 - `/cook pick` — pick one at random, only once you both entered
-- `/cook done [message link]` — attach your cooked-it photo (link, or reply to the photo)
+- `/cook done [photo] [message link]` — attach your cooked-it photo
+  (camera roll, link, or reply to the photo)
 - Prefix: `,cook add <dish>`, `,cook list`, `,cook pick`, `,cook done [link]`
 
 **9. Reading Hour**
@@ -117,6 +130,8 @@ Its own board, separate from the Memory Vault. Post a photo in
 #future-home and it is saved there — a picture of a kitchen, a
 house, a room you like. It never mixes with the Vault.
 
+- `/home add [photo] [caption] [message link]` — add a photo from your
+  camera roll, or paste a message link
 - `/home list` — see the board
 - `/home search <word>` — search it
 - Prefix: `,home`, `,home search <word>`
@@ -126,7 +141,8 @@ Pet photos, kept on their own. Three ways to save one: post a
 photo in #pets, react 🐾 to a photo in #memories, or use the
 command with a photo link and your pet's name.
 
-- `/pets add [message link] [pet name]` — save a photo as a pet memory
+- `/pets add [photo] [message link] [pet name]` — save a photo as a pet
+  memory; `photo` picks from your camera roll
 - `/pets list` — see your pet photos
 - Prefix: `,pets add [link] [name]`, `,pets list`
 
@@ -135,7 +151,8 @@ One sunset photo each, per day, side by side. Add yours, and the
 day shows "waiting for the other person" until she adds hers —
 a half pair is never shown as complete.
 
-- `/sunset add [message link] [place]` — save your sunset photo for today
+- `/sunset add [photo] [message link] [place]` — save your sunset photo
+  for today; `photo` picks from your camera roll
 - `/sunset today` — see today's pair
 - `/sunset list` — see past sunset days
 - Prefix: `,sunset add [link] [place]`, `,sunset today`, `,sunset list`
@@ -163,7 +180,8 @@ One outfit photo each, per day, side by side. Same pair rule as
 sunsets: with only one photo it says "waiting for the other
 person" — a half pair is never shown as complete.
 
-- `/outfit add [message link]` — save your outfit photo for today
+- `/outfit add [photo] [message link]` — save your outfit photo for
+  today; `photo` picks from your camera roll
 - `/outfit today` — see today's pair
 - `/outfit list` — see past outfit days
 - Prefix: `,outfit add [link]`, `,outfit today`, `,outfit list`
@@ -712,6 +730,7 @@ keepsake/
 |---|---|
 | `/setup` / `,setup` | Create #memories, #journal, #letters, #love-notes, #future-home, #pets, #dua-list |
 | `/help` / `,help` | Paged help: category list first, then 10 commands per page (Setup only for the owner in `,help`) |
+| `/vault add [photo] [caption] [link]` / `,vault add <link> [caption]` | Add a photo — camera roll on slash |
 | `/vault list [month]` / `,vault [month]` | One month's photos |
 | `/vault search <word>` / `,vault search <word>` | Search saved photos |
 | `/journal add <note> [link]` / reply `,journal <note>` | Add a note to a photo |
@@ -731,7 +750,7 @@ keepsake/
 | `/anniversary list` / `,anniversary list` | Important dates |
 | `/health` / `,health` | Bot, database, backups, metrics (owner only) |
 | `/export [month]` / `,export [month]` | Download a month as .txt + .json |
-| `/letter write <text> [photo link]` / `,letter <text>` | Send a sealed letter |
+| `/letter write <text> [photo] [photo link]` / `,letter <text>` | Send a sealed letter |
 | `/letters` / `,letters` | List sealed and opened letters |
 | `/datenight add <idea>` / `,datenight add <idea>` | Enter a date-night idea |
 | `/datenight list` / `,datenight list` | See both people's ideas |
@@ -745,23 +764,24 @@ keepsake/
 | `/cook add <dish>` / `,cook add <dish>` | Enter a dish to cook together |
 | `/cook list` / `,cook list` | See both people's dishes |
 | `/cook pick` / `,cook pick` | Pick a dish at random (both must have entered) |
-| `/cook done [link]` / `,cook done [link]` | Attach your cooked-it photo |
+| `/cook done [photo] [link]` / `,cook done [link]` | Attach your cooked-it photo — camera roll on slash |
 | `/reading start [minutes] [book]` / `,reading start [minutes] [book]` | Start a reading timer (default 30 min) |
 | `/reading line <text>` / `,reading line <text>` | Share your favourite line when it rings |
 | `/reading list` / `,reading list` | See past reading hours |
 | `/reading cancel` / `,reading cancel` | Stop a running timer |
+| `/home add [photo] [caption] [link]` / `,home add <link> [caption]` | Add a future-home photo — camera roll on slash |
 | `/home list` / `,home` | See the future-home board |
 | `/home search <word>` / `,home search <word>` | Search the future-home board |
-| `/pets add [link] [name]` / `,pets add [link] [name]` | Save a photo as a pet memory |
+| `/pets add [photo] [link] [name]` / `,pets add [link] [name]` | Save a pet photo — camera roll on slash |
 | `/pets list` / `,pets list` | See your pet photos |
-| `/sunset add [link] [place]` / `,sunset add [link] [place]` | Save your sunset photo for today |
+| `/sunset add [photo] [link] [place]` / `,sunset add [link] [place]` | Save your sunset photo — camera roll on slash |
 | `/sunset today` / `,sunset today` | See today's sunset pair |
 | `/sunset list` / `,sunset list` | See past sunset days |
 | `/verse add <reference> <line>` / `,verse add 2:152 <line>` | Share a verse + one line about it |
 | `/verse list` / `,verse list` | See past verse pairs |
 | `/dua add <text>` / `,dua <text>` | Sealed dua, only the other person can open it |
 | `/dua list` / `,dua list` | Sent and received duas, no sealed words shown |
-| `/outfit add [link]` / `,outfit add [link]` | Save your outfit photo for today |
+| `/outfit add [photo] [link]` / `,outfit add [link]` | Save your outfit photo — camera roll on slash |
 | `/outfit today` / `,outfit today` | See today's outfit pair |
 | `/outfit list` / `,outfit list` | See past outfit days |
 | `/pray set <time>` / `,pray set <time>` | Agree a time to pray together |
@@ -822,7 +842,7 @@ python -m unittest discover -s tests -v
 python scripts/load_test.py   # mocked load test, 10k records
 ```
 
-412 tests. See `docs/OVERHAUL_AUDIT.md` for the v10 audit and
+427 tests. See `docs/OVERHAUL_AUDIT.md` for the v10 audit and
 `docs/PRODUCTION_READINESS.md` for the readiness gate with
 measured load numbers and honest remaining limitations.
 
@@ -862,6 +882,15 @@ code — only surah names and verse counts, as metadata.
 
 
 ## Changelog
+
+- **v10.1.0** — camera-roll photo picking on slash commands:
+  `/vault add` and `/home add` are new; `/pets add`, `/sunset add`,
+  `/outfit add`, `/cook done` and `/letter write` gained a `photo`
+  attachment option (picked photo wins over a pasted link). Picked
+  photos are re-posted into the feature channel and saved against
+  that message, so link-refresh/journal/search keep working.
+  `,vault add` / `,home add` accept a message link. No command
+  renamed or removed; no new Railway setup.
 
 - **v10.0.0** — SQLite data layer with safe JSON migration and
   dual-write rollback; full backup/restore (daily, retention,

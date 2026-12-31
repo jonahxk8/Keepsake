@@ -173,6 +173,13 @@ CHANNEL_NAMES = {
 }
 PAGE_SIZE = 10
 
+# Camera-roll slash photos: size cap + the option help shown in Discord.
+PHOTO_MAX_BYTES = 25 * 1024 * 1024
+PHOTO_DESCRIBE = (
+    "Pick a photo from your camera roll. "
+    "If you also paste a message link, the photo wins."
+)
+
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
@@ -1707,6 +1714,93 @@ async def vault_search_slash(interaction: discord.Interaction, query: str):
     )
 
 
+def _entry_from_target(interaction, target, from_attachment: bool, caption):
+    """Memory entry for a resolved photo message. Camera-roll photos
+    are credited to the person who picked them, not the bot re-post."""
+    attachment = first_photo_attachment(target)
+    if caption is not None:
+        entry_caption = caption.strip()
+    elif from_attachment:
+        entry_caption = ""
+    else:
+        entry_caption = target.content or ""
+    return logic.make_memory_entry(
+        author_id=interaction.user.id if from_attachment else target.author.id,
+        author_name=(interaction.user.display_name if from_attachment
+                     else target.author.display_name),
+        caption=entry_caption,
+        attachment_url=attachment.url if attachment else "",
+        message_id=target.id,
+        channel_id=target.channel.id,
+        guild_id=interaction.guild.id,
+        created_iso=target.created_at.isoformat(),
+        attachment_id=attachment.id if attachment else None,
+    )
+
+
+async def _add_board_photo(interaction, photo, caption, message_link,
+                           channel, load, save, title, board_name):
+    """Shared /vault add + /home add: camera-roll photo (re-posted
+    into the board channel) or a pasted message link."""
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            embed=message_embed("Run this inside your server."), ephemeral=True)
+        return
+    if photo is None and not message_link:
+        await interaction.response.send_message(
+            embed=message_embed(
+                "Pick a photo from your camera roll, or paste a photo's "
+                "message link. Nothing was saved."),
+            ephemeral=True)
+        return
+    if photo is not None:
+        target, error, from_attachment = await resolve_photo_target(
+            interaction, photo, None, channel, caption or "")
+    else:
+        target = await resolve_photo_message(interaction.guild, message_link, None)
+        from_attachment = False
+        error = None if (target is not None and has_photo(target)) else (
+            "I could not find a photo at that link. Nothing was saved. "
+            "Copy the message link from the photo itself, or pick the "
+            "photo from your camera roll instead.")
+        if error:
+            target = None
+    if target is None:
+        await _reply(interaction, message_embed(error or "I could not find that photo."),
+                     ephemeral=True)
+        return
+    photos = load()
+    entry = _entry_from_target(interaction, target, from_attachment, caption)
+    if not logic.add_memory(photos, entry):
+        await _reply(interaction,
+                     message_embed(f"That photo is already saved in {board_name}."),
+                     ephemeral=True)
+        return
+    save(photos)
+    await _reply(interaction, keepsake_embed(
+        title, f"Saved. {entry['jump_url']}".strip()))
+
+
+@vault_group.command(name="add", description="Add a photo from your camera roll")
+@app_commands.describe(
+    photo=PHOTO_DESCRIBE,
+    caption="What you want to remember about this photo",
+    message_link="Or paste a photo's message link instead of picking a photo",
+)
+async def vault_add_slash(
+    interaction: discord.Interaction,
+    photo: discord.Attachment | None = None,
+    caption: str | None = None,
+    message_link: str | None = None,
+):
+    channel = None
+    if interaction.guild is not None:
+        channel = memories_channel(interaction.guild) or interaction.channel
+    await _add_board_photo(
+        interaction, photo, caption, message_link, channel,
+        load_memories, save_memories, "Photo saved", "the vault")
+
+
 bot.tree.add_command(vault_group)
 
 
@@ -1922,10 +2016,14 @@ letter_group = app_commands.Group(name="letter", description="Sealed letters")
 @letter_group.command(name="write", description="Send a sealed letter only the two of you can open")
 @app_commands.describe(
     text="What the letter says",
+    photo=PHOTO_DESCRIBE,
     photo_link="Optional message link or id of a photo to attach it to",
 )
 async def letter_write_slash(
-    interaction: discord.Interaction, text: str, photo_link: str | None = None
+    interaction: discord.Interaction,
+    text: str,
+    photo: discord.Attachment | None = None,
+    photo_link: str | None = None,
 ):
     if interaction.guild is None:
         await interaction.response.send_message(embed=message_embed("Run this inside your server."), ephemeral=True)
@@ -1934,7 +2032,26 @@ async def letter_write_slash(
         await interaction.response.send_message(embed=message_embed("Write something first."), ephemeral=True)
         return
     photo_id = None
-    if photo_link:
+    if photo is not None:
+        # Camera-roll photo wins over a pasted link. Re-post it into
+        # #letters first; the letter points at that message, so the
+        # photo stays findable after the attachment URL expires.
+        error = validate_photo_attachment(photo)
+        if error:
+            await interaction.response.send_message(
+                embed=message_embed(error), ephemeral=True)
+            return
+        channel = letters_channel(interaction.guild) or interaction.channel
+        target, error = await repost_photo_attachment(
+            interaction, photo, channel,
+            f"Photo for a letter from {interaction.user.display_name}")
+        if target is None:
+            await _reply(interaction, message_embed(
+                error or "I could not save that photo. Nothing was saved."),
+                ephemeral=True)
+            return
+        photo_id = target.id
+    elif photo_link:
         photo_id = logic.parse_message_link_or_id(photo_link)
         if photo_id is None:
             await interaction.response.send_message(
@@ -1956,14 +2073,12 @@ async def letter_write_slash(
     try:
         await channel.send(embed=letter_sealed_embed(letter), view=LetterView(letter["id"]))
     except discord.DiscordException:
-        await interaction.response.send_message(
-            embed=message_embed("I saved the letter but could not post it. Check I can send messages here."),
-            ephemeral=True,
-        )
+        await _reply(interaction, message_embed(
+            "I saved the letter but could not post it. Check I can send messages here."),
+            ephemeral=True)
         return
-    await interaction.response.send_message(
-        embed=keepsake_embed("Letter sealed", "Posted as a sealed letter. Only the two of you can open it."),
-    )
+    await _reply(interaction, keepsake_embed(
+        "Letter sealed", "Posted as a sealed letter. Only the two of you can open it."))
 
 
 bot.tree.add_command(letter_group)
@@ -2203,6 +2318,122 @@ bot.tree.add_command(lovenote_group)
 
 # ---------------------------------------------------------------- slash: cook / reading / home / pets / sunset
 
+# ---------------------------------------------------------------- camera-roll photos
+#
+# Slash commands can take a `photo` attachment option — on mobile
+# Discord shows the camera-roll / file picker for it. A slash
+# attachment URL on its own is not durable, so the file is re-posted
+# as a bot message into the feature's channel and the record is saved
+# against THAT message (id / channel / attachment), which keeps
+# link-refresh, jump_url, journal and search working later. The
+# on_message listener ignores bot authors, so the re-post never
+# double-saves itself.
+
+def validate_photo_attachment(photo) -> str | None:
+    """Friendly error for a bad slash photo attachment, else None."""
+    if photo is None:
+        return None
+    if not logic.is_image_filename(
+        getattr(photo, "filename", ""), getattr(photo, "content_type", None)
+    ):
+        return (
+            "That file is not a photo I can save (png, jpg, gif or webp). "
+            "Nothing was saved. Pick an image from your camera roll and try again."
+        )
+    size = getattr(photo, "size", 0) or 0
+    if size > PHOTO_MAX_BYTES:
+        return (
+            f"That photo is too big to save (over {PHOTO_MAX_BYTES // (1024 * 1024)} MB). "
+            "Nothing was saved. Pick a smaller copy and try again."
+        )
+    if size == 0:
+        return (
+            "That photo came through empty. Nothing was saved. "
+            "Pick it again from your camera roll."
+        )
+    return None
+
+
+async def _reply(interaction, embed, ephemeral: bool = False) -> None:
+    """Reply whether or not the interaction was already deferred."""
+    if interaction.response.is_done():
+        await interaction.followup.send(embed=embed, ephemeral=ephemeral)
+    else:
+        await interaction.response.send_message(embed=embed, ephemeral=ephemeral)
+
+
+def first_photo_attachment(message):
+    for attachment in getattr(message, "attachments", []) or []:
+        if logic.is_image_filename(attachment.filename, attachment.content_type):
+            return attachment
+    return None
+
+
+async def repost_photo_attachment(interaction, photo, channel, caption: str = ""):
+    """Download a slash photo attachment and re-post it as a bot
+    message in `channel`. Returns (message, error); on error nothing
+    has been saved and the caller must not save a record."""
+    if channel is None:
+        return None, (
+            "I could not find a channel to save that photo in. "
+            "Nothing was saved. Run /setup, then try again."
+        )
+    if not interaction.response.is_done():
+        await interaction.response.defer()
+    try:
+        data = await photo.read()
+    except Exception:
+        logger.exception("Camera-roll photo download failed")
+        return None, (
+            "I could not download that photo from Discord. "
+            "Nothing was saved. Try picking it again."
+        )
+    if len(data) > PHOTO_MAX_BYTES:
+        return None, (
+            f"That photo is too big to save (over {PHOTO_MAX_BYTES // (1024 * 1024)} MB). "
+            "Nothing was saved. Pick a smaller copy and try again."
+        )
+    content = (caption or "").strip() or f"From {interaction.user.display_name}"
+    try:
+        message = await channel.send(
+            content=content[:2000],
+            file=discord.File(io.BytesIO(data), filename=photo.filename),
+        )
+    except discord.DiscordException:
+        logger.exception("Camera-roll photo re-post failed")
+        return None, (
+            "I could not post that photo into the channel, so nothing was saved. "
+            "Check I can send messages and attach files there, then try again."
+        )
+    if first_photo_attachment(message) is None:
+        try:
+            await message.delete()
+        except discord.DiscordException:
+            pass
+        return None, (
+            "Discord did not keep that photo attached. Nothing was saved. "
+            "Try picking it again."
+        )
+    return message, None
+
+
+async def resolve_photo_target(interaction, photo, message_link, channel, caption: str = ""):
+    """Photo for a slash command: camera-roll attachment wins over a
+    message link; with neither, falls back to the latest saved photo
+    (the existing behaviour). Returns (target, error, from_attachment)."""
+    if interaction.guild is None:
+        return None, "Run this inside your server.", False
+    if photo is not None:
+        error = validate_photo_attachment(photo)
+        if error:
+            return None, error, False
+        target, error = await repost_photo_attachment(
+            interaction, photo, channel, caption)
+        return target, error, target is not None
+    target, error = await resolve_photo_for_command(interaction, message_link)
+    return target, error, False
+
+
 async def resolve_photo_for_command(
     interaction: discord.Interaction, link_or_id: str | None
 ) -> tuple[discord.Message | None, str | None]:
@@ -2269,13 +2500,21 @@ async def cook_pick_slash(interaction: discord.Interaction):
 
 
 @cook_group.command(name="done", description="Attach your cooked-it photo to the picked dish")
-@app_commands.describe(message_link="Message link or id of your photo. Leave blank for the latest saved photo.")
-async def cook_done_slash(interaction: discord.Interaction, message_link: str | None = None):
-    target, error = await resolve_photo_for_command(interaction, message_link)
+@app_commands.describe(
+    photo=PHOTO_DESCRIBE,
+    message_link="Message link or id of your photo. Leave blank for the latest saved photo.",
+)
+async def cook_done_slash(
+    interaction: discord.Interaction,
+    photo: discord.Attachment | None = None,
+    message_link: str | None = None,
+):
+    target, error, _from_attachment = await resolve_photo_target(
+        interaction, photo, message_link, interaction.channel)
     if target is None:
-        await interaction.response.send_message(
-            embed=message_embed(error or "I could not find that photo."), ephemeral=True
-        )
+        await _reply(interaction,
+                     message_embed(error or "I could not find that photo."),
+                     ephemeral=True)
         return
     session = load_cook()
     url = first_photo_url(target)
@@ -2285,16 +2524,14 @@ async def cook_done_slash(interaction: discord.Interaction, message_link: str | 
         f"https://discord.com/channels/{interaction.guild.id}/{target.channel.id}/{target.id}",
         now_iso(),
     ):
-        await interaction.response.send_message(
-            embed=message_embed("No dish picked yet. Run /cook pick first."),
-            ephemeral=True,
-        )
+        await _reply(interaction,
+                     message_embed("No dish picked yet. Run /cook pick first."),
+                     ephemeral=True)
         return
     save_cook(session)
     dish = session["history"][-1]["choice"]
-    await interaction.response.send_message(
-        embed=keepsake_embed("Cook together", f"Your photo is saved on {dish}."),
-    )
+    await _reply(interaction,
+                 keepsake_embed("Cook together", f"Your photo is saved on {dish}."))
 
 
 bot.tree.add_command(cook_group)
@@ -2454,6 +2691,26 @@ async def home_search_slash(interaction: discord.Interaction, query: str):
     )
 
 
+@home_group.command(name="add", description="Add a future-home photo from your camera roll")
+@app_commands.describe(
+    photo=PHOTO_DESCRIBE,
+    caption="What you like about it",
+    message_link="Or paste a photo's message link instead of picking a photo",
+)
+async def home_add_slash(
+    interaction: discord.Interaction,
+    photo: discord.Attachment | None = None,
+    caption: str | None = None,
+    message_link: str | None = None,
+):
+    channel = None
+    if interaction.guild is not None:
+        channel = future_home_channel(interaction.guild) or interaction.channel
+    await _add_board_photo(
+        interaction, photo, caption, message_link, channel,
+        load_future_home, save_future_home, "Future home", "the future-home board")
+
+
 bot.tree.add_command(home_group)
 
 
@@ -2462,43 +2719,39 @@ pets_group = app_commands.Group(name="pets", description="Pet photos")
 
 @pets_group.command(name="add", description="Save a photo as a pet memory")
 @app_commands.describe(
+    photo=PHOTO_DESCRIBE,
     message_link="Message link or id of the photo. Leave blank for the latest saved photo.",
     pet_name="Your pet's name, if you want to save it.",
 )
 async def pets_add_slash(
-    interaction: discord.Interaction, message_link: str | None = None, pet_name: str | None = None
+    interaction: discord.Interaction,
+    photo: discord.Attachment | None = None,
+    message_link: str | None = None,
+    pet_name: str | None = None,
 ):
-    target, error = await resolve_photo_for_command(interaction, message_link)
+    channel = None
+    if interaction.guild is not None:
+        channel = pets_channel(interaction.guild) or interaction.channel
+    target, error, from_attachment = await resolve_photo_target(
+        interaction, photo, message_link, channel)
     if target is None:
-        await interaction.response.send_message(
-            embed=message_embed(error or "I could not find that photo."), ephemeral=True
-        )
+        await _reply(interaction,
+                     message_embed(error or "I could not find that photo."),
+                     ephemeral=True)
         return
     pets = load_pets()
     entry = logic.make_pet_entry(
-        logic.make_memory_entry(
-            author_id=target.author.id,
-            author_name=target.author.display_name,
-            caption=target.content or "",
-            attachment_url=first_photo_url(target) or "",
-            message_id=target.id,
-            channel_id=target.channel.id,
-            guild_id=interaction.guild.id,
-            created_iso=target.created_at.isoformat(),
-        ),
+        _entry_from_target(interaction, target, from_attachment, None),
         pet_name,
     )
     if not logic.add_memory(pets, entry):
-        await interaction.response.send_message(
-            embed=message_embed("That photo is already saved as a pet memory."),
-            ephemeral=True,
-        )
+        await _reply(interaction,
+                     message_embed("That photo is already saved as a pet memory."),
+                     ephemeral=True)
         return
     save_pets(pets)
     name = f" — {pet_name.strip()}" if pet_name and pet_name.strip() else ""
-    await interaction.response.send_message(
-        embed=keepsake_embed("Pet memory saved", f"Saved{name}."),
-    )
+    await _reply(interaction, keepsake_embed("Pet memory saved", f"Saved{name}."))
 
 
 @pets_group.command(name="list", description="See your pet photos")
@@ -2527,17 +2780,22 @@ sunset_group = app_commands.Group(name="sunset", description="One sunset photo e
 
 @sunset_group.command(name="add", description="Save your sunset photo for today")
 @app_commands.describe(
+    photo=PHOTO_DESCRIBE,
     message_link="Message link or id of your sunset photo. Leave blank for the latest saved photo.",
     place="Where you watched it from, if you want to save it.",
 )
 async def sunset_add_slash(
-    interaction: discord.Interaction, message_link: str | None = None, place: str | None = None
+    interaction: discord.Interaction,
+    photo: discord.Attachment | None = None,
+    message_link: str | None = None,
+    place: str | None = None,
 ):
-    target, error = await resolve_photo_for_command(interaction, message_link)
+    target, error, _from_attachment = await resolve_photo_target(
+        interaction, photo, message_link, interaction.channel)
     if target is None:
-        await interaction.response.send_message(
-            embed=message_embed(error or "I could not find that photo."), ephemeral=True
-        )
+        await _reply(interaction,
+                     message_embed(error or "I could not find that photo."),
+                     ephemeral=True)
         return
     store = load_sunsets()
     day = target.created_at.date().isoformat()
@@ -2551,9 +2809,7 @@ async def sunset_add_slash(
     text = "Saved your sunset for today." if result == "added" else "Updated your sunset for today."
     if not logic.sunset_day_complete(store["days"][day]):
         text += " Waiting for the other person's sunset."
-    await interaction.response.send_message(
-        embed=keepsake_embed("Sunset for two", text)
-    )
+    await _reply(interaction, keepsake_embed("Sunset for two", text))
 
 
 @sunset_group.command(name="today", description="See today's sunset pair")
@@ -2736,13 +2992,21 @@ outfit_group = app_commands.Group(name="outfit", description="Matching outfits, 
 
 
 @outfit_group.command(name="add", description="Save your outfit photo for today")
-@app_commands.describe(message_link="Message link or id of your outfit photo. Leave blank for the latest saved photo.")
-async def outfit_add_slash(interaction: discord.Interaction, message_link: str | None = None):
-    target, error = await resolve_photo_for_command(interaction, message_link)
+@app_commands.describe(
+    photo=PHOTO_DESCRIBE,
+    message_link="Message link or id of your outfit photo. Leave blank for the latest saved photo.",
+)
+async def outfit_add_slash(
+    interaction: discord.Interaction,
+    photo: discord.Attachment | None = None,
+    message_link: str | None = None,
+):
+    target, error, _from_attachment = await resolve_photo_target(
+        interaction, photo, message_link, interaction.channel)
     if target is None:
-        await interaction.response.send_message(
-            embed=message_embed(error or "I could not find that photo."), ephemeral=True
-        )
+        await _reply(interaction,
+                     message_embed(error or "I could not find that photo."),
+                     ephemeral=True)
         return
     store = load_outfits()
     day = target.created_at.date().isoformat()
@@ -2756,9 +3020,7 @@ async def outfit_add_slash(interaction: discord.Interaction, message_link: str |
     text = "Saved your outfit for today." if result == "added" else "Updated your outfit for today."
     if not logic.outfit_day_complete(store["days"][day]):
         text += " Waiting for the other person's outfit."
-    await interaction.response.send_message(
-        embed=keepsake_embed("Matching outfits", text)
-    )
+    await _reply(interaction, keepsake_embed("Matching outfits", text))
 
 
 @outfit_group.command(name="today", description="See today's outfit pair")
@@ -3442,6 +3704,10 @@ async def help_prefix(ctx: commands.Context):
 
 @bot.command(name="vault")
 async def vault_prefix(ctx: commands.Context, *args: str):
+    if args and args[0].lower() == "add":
+        await _prefix_board_add(ctx, args[1:], load_memories, save_memories,
+                                "Photo saved", "the vault")
+        return
     memories = load_memories()
     if args and args[0].lower() == "search" and len(args) > 1:
         title, description = search_text(memories, " ".join(args[1:]))
@@ -3982,8 +4248,50 @@ async def reading_prefix(ctx: commands.Context, *args: str):
     await ctx.send(embed=message_embed("Use `,reading start [minutes] [book]`, `,reading line <text>`, `,reading list`, or `,reading cancel`."))
 
 
+async def _prefix_board_add(ctx, args, load, save, title, board_name):
+    """`,vault add <link> [caption]` / `,home add <link> [caption]`.
+    Camera-roll picking is slash-only; prefix takes a message link."""
+    if ctx.guild is None:
+        await ctx.send(embed=message_embed("Run this inside your server."))
+        return
+    if not args:
+        await ctx.send(embed=message_embed(
+            "Paste a photo's message link after add, or use the slash "
+            "command to pick a photo from your camera roll. Nothing was saved."))
+        return
+    target = await resolve_photo_message(ctx.guild, args[0], None)
+    if target is None or not has_photo(target):
+        await ctx.send(embed=message_embed(
+            "I could not find a photo at that link. Nothing was saved."))
+        return
+    caption = " ".join(args[1:]).strip() or None
+    attachment = first_photo_attachment(target)
+    entry = logic.make_memory_entry(
+        author_id=target.author.id,
+        author_name=target.author.display_name,
+        caption=caption if caption is not None else (target.content or ""),
+        attachment_url=attachment.url if attachment else "",
+        message_id=target.id,
+        channel_id=target.channel.id,
+        guild_id=ctx.guild.id,
+        created_iso=target.created_at.isoformat(),
+        attachment_id=attachment.id if attachment else None,
+    )
+    photos = load()
+    if not logic.add_memory(photos, entry):
+        await ctx.send(embed=message_embed(
+            f"That photo is already saved in {board_name}."))
+        return
+    save(photos)
+    await ctx.send(embed=keepsake_embed(title, f"Saved. {entry['jump_url']}".strip()))
+
+
 @bot.command(name="home")
 async def home_prefix(ctx: commands.Context, *args: str):
+    if args and args[0].lower() == "add":
+        await _prefix_board_add(ctx, args[1:], load_future_home, save_future_home,
+                                "Future home", "the future-home board")
+        return
     if args and args[0].lower() == "search" and len(args) > 1:
         query = " ".join(args[1:])
         results = logic.search_memories(load_future_home(), query)
