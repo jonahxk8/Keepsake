@@ -68,7 +68,6 @@ class Settings:
     shard_count: int | None = None              # KEEPSAKE_SHARD_COUNT (unset = single process)
     shard_ids: tuple[int, ...] = ()             # KEEPSAKE_SHARD_IDS e.g. "0,1"
     environment: str = "production"             # KEEPSAKE_ENV dev|production
-    encryption_key: str | None = None           # KEEPSAKE_ENCRYPTION_KEY (Fernet; never logged)
     problems: tuple[str, ...] = field(default_factory=tuple)
 
     @property
@@ -134,6 +133,5 @@ def load_settings(env: dict | None = None) -> Settings:
         daily_memory_channel_id=channel_id,
         http_timeout=float(_int_env(env, "KEEPSAKE_HTTP_TIMEOUT", 15, 2, 60, problems)),
         http_retries=_int_env(env, "KEEPSAKE_HTTP_RETRIES", 2, 0, 5, problems),
-        encryption_key=(env.get("KEEPSAKE_ENCRYPTION_KEY") or "").strip() or None,
         problems=tuple(problems),
     )

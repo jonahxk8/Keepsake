@@ -38,7 +38,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import crypto as crypto_mod
+from . import legacy as legacy_mod
 from . import records as records_mod
 
 log = logging.getLogger("keepsake.store")
@@ -118,10 +118,13 @@ def atomic_write_json(path: Path, data: dict) -> None:
 
 
 class Store:
-    def __init__(self, data_dir: Path, enabled: bool = True, crypto=None):
-        # Sealed-content encryption at rest (letters/duas). The
-        # JSON mirror and DB hold ciphertext; load() decrypts.
-        self.crypto = crypto or crypto_mod.SealedCrypto(None)
+    def __init__(self, data_dir: Path, enabled: bool = True,
+                 legacy_key: str | None = None):
+        # Sealed content is access-controlled plaintext. legacy_key
+        # is only the removed v10.2 key, read once at boot so any
+        # ciphertext it wrote can be migrated back to plaintext;
+        # it is never required and never prompted for.
+        self._legacy_key = legacy_key
         self.sealed_error: str | None = None
         self.data_dir = Path(data_dir)
         self.db_path = self.data_dir / "keepsake.db"
@@ -252,9 +255,6 @@ class Store:
                 self._log_migration(report, digest)
                 return report
             persisted = data
-            if self.crypto.enabled:
-                persisted, _changed = crypto_mod.transform_sealed(
-                    name, data, self.crypto, "encrypt")
             try:
                 with self._conn:
                     imported, duplicates, invalid = self._replace_records(name, persisted)
@@ -301,7 +301,7 @@ class Store:
                     log.error("Store %s JSON is corrupt (%s); serving DB mirror, "
                               "file left untouched for recovery", name, exc)
                     mirrored = self._kv_get(name)
-                    return (self._decrypt_sealed(name, mirrored)
+                    return (self._read_sealed(name, mirrored)
                             if mirrored is not None else default)
                 if self.db_ok:
                     row = self._conn.execute(
@@ -309,9 +309,9 @@ class Store:
                         (name,)).fetchone()
                     if row is None or row["source_hash"] != digest:
                         self.import_json_file(name, path)
-                return self._decrypt_sealed(name, data)
+                return self._read_sealed(name, data)
             mirrored = self._kv_get(name)
-            return self._decrypt_sealed(name, mirrored) if mirrored is not None else default
+            return self._read_sealed(name, mirrored) if mirrored is not None else default
 
     def _kv_get(self, name: str) -> dict | None:
         if not self.db_ok:
@@ -326,12 +326,12 @@ class Store:
         except ValueError:
             return None
 
-    def _decrypt_sealed(self, name: str, data: dict) -> dict:
+    def _read_sealed(self, name: str, data: dict) -> dict:
         try:
-            decrypted, _changed = crypto_mod.transform_sealed(
-                name, data, self.crypto, "decrypt")
+            decrypted, _changed = legacy_mod.decrypt_store(
+                name, data, self._legacy_key)
             return decrypted
-        except crypto_mod.SealedDecryptError as exc:
+        except legacy_mod.LegacyDecryptError as exc:
             # Never hand ciphertext to feature code as if it were
             # text, and never let a later save overwrite it: blank
             # the bodies in memory, flag the store, save() refuses.
@@ -339,9 +339,9 @@ class Store:
             log.error("Sealed store %s unreadable: %s", name, exc)
             import copy as _copy
             out = _copy.deepcopy(data)
-            list_key, field = crypto_mod.SEALED_FIELDS.get(name, (None, None))
+            list_key, field = legacy_mod.SEALED_FIELDS.get(name, (None, None))
             for item in out.get(list_key) or []:
-                if isinstance(item, dict) and crypto_mod.is_encrypted(item.get(field)):
+                if isinstance(item, dict) and legacy_mod.is_legacy_encrypted(item.get(field)):
                     item[field] = ""
                     item["_sealed_unreadable"] = True
             return out
@@ -351,14 +351,11 @@ class Store:
         the DB transaction. A DB failure is logged loudly; the JSON
         hash change makes the next load/startup re-import it."""
         with self.lock:
-            if name in crypto_mod.SEALED_FIELDS and self.sealed_error:
+            if name in legacy_mod.SEALED_FIELDS and self.sealed_error:
                 raise RuntimeError(
                     f"refusing to save {name}: sealed content is "
                     f"unreadable ({self.sealed_error}); ciphertext preserved")
             persisted = data
-            if self.crypto.enabled:
-                persisted, _changed = crypto_mod.transform_sealed(
-                    name, data, self.crypto, "encrypt")
             atomic_write_json(path, persisted)
             if not self.db_ok:
                 return
@@ -388,13 +385,14 @@ class Store:
                     record[col] = json.loads(record.get(col) or ("[]" if col == "allowed_ids" else "{}"))
                 except ValueError:
                     record[col] = [] if col == "allowed_ids" else {}
-            if crypto_mod.is_encrypted(record.get("private_text")):
+            if legacy_mod.is_legacy_encrypted(record.get("private_text")):
                 try:
-                    record["private_text"] = self.crypto.decrypt_text(
-                        record["private_text"])
-                except crypto_mod.SealedDecryptError:
+                    record["private_text"] = legacy_mod.decrypt_legacy(
+                        record["private_text"], self._legacy_key)
+                except legacy_mod.LegacyDecryptError:
                     record["private_text"] = ""
-                    self.sealed_error = self.sealed_error or "wrong encryption key"
+                    self.sealed_error = self.sealed_error or (
+                        "legacy sealed content cannot be read")
             # Precompute search haystack once per cache fill.
             record["_haystack"] = (record.get("search_text") or "").lower()
             out.append(record)
@@ -431,10 +429,11 @@ class Store:
                 record[col] = json.loads(record.get(col) or ("[]" if col == "allowed_ids" else "{}"))
             except ValueError:
                 record[col] = [] if col == "allowed_ids" else {}
-        if crypto_mod.is_encrypted(record.get("private_text")):
+        if legacy_mod.is_legacy_encrypted(record.get("private_text")):
             try:
-                record["private_text"] = self.crypto.decrypt_text(record["private_text"])
-            except crypto_mod.SealedDecryptError:
+                record["private_text"] = legacy_mod.decrypt_legacy(
+                    record["private_text"], self._legacy_key)
+            except legacy_mod.LegacyDecryptError:
                 record["private_text"] = ""
         record["_haystack"] = (record.get("search_text") or "").lower()
         return record

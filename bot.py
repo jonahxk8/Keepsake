@@ -74,7 +74,7 @@ from discord.ext import commands, tasks
 import logic
 from keepsake import __version__ as KEEPSAKE_VERSION
 from keepsake import backup as backup_mod
-from keepsake import crypto as crypto_mod
+from keepsake import legacy as legacy_mod
 from keepsake import onboarding as onboarding_mod
 from keepsake import reminders as reminders_mod
 from keepsake import health as health_mod
@@ -158,17 +158,14 @@ STORE_FILES = {
 }
 _FILE_TO_STORE = {str(path): name for name, path in STORE_FILES.items()}
 
-CRYPTO = crypto_mod.SealedCrypto(SETTINGS.encryption_key)
-if CRYPTO.status == "disabled":
-    logger.warning(
-        "Encryption at rest is OFF: sealed letters/duas are access-"
-        "controlled plaintext. Set KEEPSAKE_ENCRYPTION_KEY to encrypt "
-        "them (see README; losing the key loses the letters).")
-elif not CRYPTO.enabled:
-    logger.error("Encryption key problem: %s. Sealed features are "
-                 "blocked until this is fixed; the rest of Keepsake runs.",
-                 CRYPTO.detail)
-STORE = Store(DATA_DIR, enabled=SETTINGS.db_enabled, crypto=CRYPTO)
+# Legacy recovery only: v10.2 briefly had an optional sealed-
+# content key, removed in v10.2.1 at the owner's request. If that
+# key is still in the environment it is used once at boot to
+# migrate any ciphertext it wrote back to plaintext; it is never
+# required, prompted for, or mentioned in normal operation.
+_LEGACY_SEALED_KEY = (os.environ.get("KEEPSAKE_ENCRYPTION_KEY") or "").strip() or None
+STORE = Store(DATA_DIR, enabled=SETTINGS.db_enabled,
+              legacy_key=_LEGACY_SEALED_KEY)
 if STORE.db_ok:
     for _report in STORE.migrate_all(STORE_FILES):
         if _report["action"] in ("imported", "corrupt", "failed"):
@@ -629,65 +626,57 @@ def is_sensitive_user(user_id, guild=None) -> bool:
 
 
 def sealed_available() -> tuple[bool, str]:
-    """(ok, error). Sealed features fail loudly — and only sealed
-    features — when encrypted content cannot be read or a key is
-    configured but unusable. Plaintext mode (no key, no ciphertext)
-    keeps working with the startup/health warning."""
+    """(ok, error). Sealed features pause only when legacy
+    ciphertext from the removed v10.2 feature cannot be read;
+    nothing is overwritten in that state."""
     if STORE.sealed_error:
         return False, (
-            "Sealed letters/duas cannot be read right now "
-            f"({STORE.sealed_error}). Nothing was changed. "
-            "Check KEEPSAKE_ENCRYPTION_KEY on Railway.")
-    if SETTINGS.encryption_key and not CRYPTO.enabled:
-        return False, (
-            f"Encryption is misconfigured ({CRYPTO.detail}). "
-            "Sealed features are paused so nothing is written "
-            "unreadably; the rest of Keepsake works.")
+            "Sealed letters/duas cannot be read right now. "
+            "Nothing was changed, and the rest of Keepsake works.")
     return True, ""
 
 
 def check_sealed_at_startup() -> None:
-    """Detect wrong/missing key against existing ciphertext, and
-    migrate plaintext sealed bodies to encrypted when a key is set
-    (backup first, verify round-trip, idempotent)."""
+    """Migrate any legacy v10.2 ciphertext back to plaintext.
+
+    Invisible in normal operation: with no ciphertext this does
+    nothing and logs nothing. With ciphertext and the old key
+    still in the environment, it backs up first, decrypts,
+    rewrites plaintext, and verifies. With ciphertext and no
+    usable key it logs a clear error and preserves every record
+    untouched (sealed features pause; saves refuse)."""
     for name, path in (("letters", LETTERS_FILE), ("duas", DUAS_FILE)):
         try:
             raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         except (ValueError, OSError):
+            raw = {}
+        mirrored = STORE._kv_get(name) or {}
+        count = max(legacy_mod.count_legacy(name, raw),
+                    legacy_mod.count_legacy(name, mirrored))
+        if not count:
             continue
-        encrypted, plain = crypto_mod.count_sealed(name, raw)
-        if encrypted:
-            list_key, field = crypto_mod.SEALED_FIELDS[name]
-            for item in raw.get(list_key) or []:
-                value = item.get(field) if isinstance(item, dict) else None
-                if crypto_mod.is_encrypted(value) and not CRYPTO.verify(value):
-                    STORE.sealed_error = (
-                        "encrypted sealed content does not decrypt with "
-                        "the configured KEEPSAKE_ENCRYPTION_KEY")
-                    logger.error(
-                        "Sealed content in %s does not decrypt with the "
-                        "configured key. Sealed features are blocked; "
-                        "ciphertext is preserved untouched.", name)
-                    return
-        if plain and CRYPTO.enabled:
-            try:
-                create_full_backup("pre-encryption")
-                data = load_json(path, {})
-                # Verify every body round-trips before rewriting.
-                encrypted_data, changed = crypto_mod.transform_sealed(
-                    name, data, CRYPTO, "encrypt")
-                back, _ = crypto_mod.transform_sealed(
-                    name, encrypted_data, CRYPTO, "decrypt")
-                if back != data:
-                    raise RuntimeError("encryption round-trip mismatch")
-                save_json(path, data)  # store layer writes ciphertext
-                logger.info("Encrypted %s sealed bodies in %s "
-                            "(backup taken first)", changed, name)
-            except Exception:
-                logger.exception(
-                    "Sealed encryption migration for %s failed; "
-                    "plaintext left untouched", name)
-
+        default = {legacy_mod.SEALED_FIELDS[name][0]: []}
+        try:
+            # load_json decrypts legacy values in memory (raising
+            # into sealed_error via the store when unreadable).
+            data = load_json(path, default)
+            if STORE.sealed_error:
+                raise RuntimeError(STORE.sealed_error)
+            create_full_backup("pre-legacy-sealed-restore")
+            save_json(path, data)  # plaintext from here on
+            check = json.loads(path.read_text(encoding="utf-8"))
+            if legacy_mod.count_legacy(name, check):
+                raise RuntimeError("legacy sealed restore did not verify")
+            logger.info("Restored %s legacy sealed bodies in %s to "
+                        "access-controlled storage (backup taken first)",
+                        count, name)
+        except Exception:
+            STORE.sealed_error = STORE.sealed_error or (
+                "legacy sealed content cannot be read")
+            logger.error(
+                "Legacy sealed content in %s cannot be read; sealed "
+                "features are paused and the stored records are "
+                "preserved untouched.", name)
 
 def rate_limited(user_id, action: str) -> bool:
     if RATE_LIMITER.allow((action, int(user_id))):
@@ -7500,14 +7489,7 @@ def health_text(guild=None) -> str:
         api_status={"Gateway": shard,
                     "Liveness": "process running",
                     "Readiness": "ready" if bot.is_ready() and STORE.db_ok else
-                                 ("ready (JSON-only)" if bot.is_ready() else "starting"),
-                    "Encryption": (
-                        "on (sealed content encrypted at rest)"
-                        if CRYPTO.enabled and not STORE.sealed_error else
-                        f"PROBLEM — {STORE.sealed_error or CRYPTO.detail}"
-                        if (STORE.sealed_error or SETTINGS.encryption_key) else
-                        "off (sealed content is access-controlled plaintext; "
-                        "set KEEPSAKE_ENCRYPTION_KEY to encrypt)")})
+                                 ("ready (JSON-only)" if bot.is_ready() else "starting")})
     return text + "\n\n" + METRICS.text()
 
 

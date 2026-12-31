@@ -1,5 +1,6 @@
-"""v10.2 tests: onboarding, paged queries, reminders, sealed
-encryption, local vector search, metrics export, channel-ID routing.
+"""v10.2 tests: onboarding, paged queries, reminders, legacy
+sealed restore (v10.2.1), local vector search, metrics export,
+channel-ID routing.
 Offline fakes only; fake clocks where time matters."""
 
 import json
@@ -21,9 +22,9 @@ import bot  # noqa: E402
 from keepsake import onboarding as onboarding_mod  # noqa: E402
 from keepsake import records as records_mod  # noqa: E402
 from keepsake import reminders as reminders_mod  # noqa: E402
-from keepsake.crypto import (  # noqa: E402
-    SealedCrypto, SealedDecryptError, count_sealed, is_encrypted,
-    transform_sealed)
+from keepsake.legacy import (  # noqa: E402
+    LegacyDecryptError, count_legacy, decrypt_legacy,
+    decrypt_store, is_legacy_encrypted)
 from keepsake.metrics import Metrics  # noqa: E402
 from keepsake.store import Store  # noqa: E402
 from keepsake.vectors import TfidfIndex  # noqa: E402
@@ -32,9 +33,11 @@ NOW = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
 A, B = 111111111111111111, 222222222222222222
 
 
-def fresh_key():
-    from cryptography.fernet import Fernet
-    return Fernet.generate_key().decode()
+# Fixture written by the removed v10.2 encryption feature:
+# Fernet token for "sealed words here" under this throwaway key.
+LEGACY_KEY = "xv8SKH-N49mO17bM0FlEiWbyO0E78OsFSzPKJ1TJ7fw="
+LEGACY_TOKEN = (
+    "enc:v1:gAAAAABrNgP-hgEsXaU8Xl7TOrGCAO7g2OzOYegZiGeTzb5SdUcO7ra1ir1Z9m1ac40p7nkCskiZRtnsKK6QojY9U1t_Z-RI8U9E7WQL8slvne0I0AMqEEA=")
 
 
 class TestOnboarding(unittest.TestCase):
@@ -172,88 +175,97 @@ class TestReminders(unittest.TestCase):
         self.assertTrue(reminders_mod.cancel_reminder(state, reminder["id"], A))
 
 
-class TestCrypto(unittest.TestCase):
-    def test_round_trip_and_tamper(self):
-        crypto = SealedCrypto(fresh_key())
-        token = crypto.encrypt_text("sealed words")
-        self.assertTrue(is_encrypted(token))
-        self.assertNotIn("sealed words", token)
-        self.assertEqual(crypto.decrypt_text(token), "sealed words")
-        tampered = token[:-4] + "AAAA"
-        with self.assertRaises(SealedDecryptError):
-            crypto.decrypt_text(tampered)
+class TestLegacySealed(unittest.TestCase):
+    def test_decrypt_fixture_and_tamper(self):
+        self.assertTrue(is_legacy_encrypted(LEGACY_TOKEN))
+        self.assertNotIn("sealed words", LEGACY_TOKEN)
+        self.assertEqual(decrypt_legacy(LEGACY_TOKEN, LEGACY_KEY),
+                         "sealed words here")
+        with self.assertRaises(LegacyDecryptError):
+            decrypt_legacy(LEGACY_TOKEN[:-4] + "AAAA", LEGACY_KEY)
 
-    def test_wrong_key_and_unset_and_invalid(self):
-        token = SealedCrypto(fresh_key()).encrypt_text("secret")
-        with self.assertRaises(SealedDecryptError):
-            SealedCrypto(fresh_key()).decrypt_text(token)
-        with self.assertRaises(SealedDecryptError):
-            SealedCrypto(None).decrypt_text(token)
-        self.assertEqual(SealedCrypto(None).status, "disabled")
-        self.assertEqual(SealedCrypto("not-a-key").status, "invalid_key")
-        self.assertEqual(SealedCrypto(None).decrypt_text("plain"), "plain")
+    def test_wrong_key_and_no_key_and_plaintext(self):
+        with self.assertRaises(LegacyDecryptError):
+            decrypt_legacy(LEGACY_TOKEN,
+                           "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+        with self.assertRaises(LegacyDecryptError):
+            decrypt_legacy(LEGACY_TOKEN, None)
+        self.assertEqual(decrypt_legacy("plain", None), "plain")
 
-    def test_transform_idempotent(self):
-        crypto = SealedCrypto(fresh_key())
-        data = {"letters": [{"id": "1", "text": "hello"}]}
-        encrypted, changed = transform_sealed("letters", data, crypto, "encrypt")
+    def test_decrypt_store_idempotent(self):
+        data = {"letters": [{"id": "1", "text": LEGACY_TOKEN}]}
+        self.assertEqual(count_legacy("letters", data), 1)
+        back, changed = decrypt_store("letters", data, LEGACY_KEY)
         self.assertEqual(changed, 1)
-        again, changed2 = transform_sealed("letters", encrypted, crypto, "encrypt")
+        self.assertEqual(back["letters"][0]["text"], "sealed words here")
+        again, changed2 = decrypt_store("letters", back, LEGACY_KEY)
         self.assertEqual(changed2, 0)
-        self.assertEqual(count_sealed("letters", encrypted), (1, 0))
-        back, _ = transform_sealed("letters", encrypted, crypto, "decrypt")
-        self.assertEqual(back, data)
+        self.assertEqual(again, back)
 
 
-class TestCryptoStore(unittest.TestCase):
+class TestLegacySealedStore(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
-        self.key = fresh_key()
         self.path = self.dir / "letters.json"
-        self.data = {"letters": [{
+        self.plain = {"letters": [{
             "id": "L1", "author_id": A, "author_name": "Person A",
             "text": "sealed words here", "sealed": True,
             "allowed_ids": [A, B], "created_at": "2026-12-30T10:00:00+00:00"}]}
+        self.legacy = {"letters": [dict(self.plain["letters"][0],
+                                        text=LEGACY_TOKEN)]}
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_encrypted_in_json_db_and_records(self):
-        store = Store(self.dir, crypto=SealedCrypto(self.key))
-        store.save("letters", self.path, self.data)
-        self.assertNotIn("sealed words", self.path.read_text())
+    def test_legacy_ciphertext_restores_to_plaintext_on_save(self):
+        self.path.write_text(json.dumps(self.legacy))
+        store = Store(self.dir, legacy_key=LEGACY_KEY)
+        loaded = store.load("letters", self.path, {})
+        self.assertEqual(loaded, self.plain)
+        store.save("letters", self.path, loaded)
+        # JSON mirror, DB mirror and records are all plaintext now;
+        # nothing new is ever encrypted.
+        self.assertIn("sealed words", self.path.read_text())
+        self.assertNotIn("enc:v1:", self.path.read_text())
         kv = store._kv_get("letters")
-        self.assertTrue(is_encrypted(kv["letters"][0]["text"]))
+        self.assertEqual(kv["letters"][0]["text"], "sealed words here")
         raw = store._conn.execute(
             "SELECT private_text FROM records").fetchone()[0]
-        self.assertTrue(is_encrypted(raw))
-        # Load decrypts transparently; search records decrypt in memory.
-        self.assertEqual(store.load("letters", self.path, {}), self.data)
-        self.assertEqual(store.all_records()[0]["private_text"], "sealed words here")
+        self.assertEqual(raw, "sealed words here")
+        self.assertEqual(store.all_records()[0]["private_text"],
+                         "sealed words here")
+        # Idempotent: a second load/save cycle changes nothing.
+        self.assertEqual(store.load("letters", self.path, {}), self.plain)
         store.close()
 
-    def test_wrong_key_blocks_save_and_preserves_ciphertext(self):
-        store = Store(self.dir, crypto=SealedCrypto(self.key))
-        store.save("letters", self.path, self.data)
-        store.close()
+    def test_no_key_preserves_ciphertext_and_blocks_save(self):
+        self.path.write_text(json.dumps(self.legacy))
         before = self.path.read_bytes()
-        wrong = Store(self.dir, crypto=SealedCrypto(fresh_key()))
-        loaded = wrong.load("letters", self.path, {})
+        store = Store(self.dir)  # no legacy key in environment
+        loaded = store.load("letters", self.path, {})
         self.assertEqual(loaded["letters"][0]["text"], "")
-        self.assertTrue(wrong.sealed_error)
+        self.assertTrue(store.sealed_error)
         with self.assertRaises(RuntimeError):
-            wrong.save("letters", self.path, loaded)
+            store.save("letters", self.path, loaded)
         self.assertEqual(self.path.read_bytes(), before)
-        wrong.close()
-
-    def test_unset_key_keeps_plaintext(self):
-        store = Store(self.dir, crypto=SealedCrypto(None))
-        store.save("letters", self.path, self.data)
-        self.assertIn("sealed words", self.path.read_text())
-        self.assertEqual(store.load("letters", self.path, {}), self.data)
         store.close()
 
+    def test_plain_sealed_storage_needs_no_key(self):
+        store = Store(self.dir)
+        store.save("letters", self.path, self.plain)
+        self.assertIn("sealed words", self.path.read_text())
+        self.assertEqual(store.load("letters", self.path, {}), self.plain)
+        self.assertFalse(store.sealed_error)
+        store.close()
+
+    def test_no_encryption_key_surface(self):
+        # No setting, no dependency, no health line for the
+        # removed feature.
+        self.assertFalse(hasattr(bot.SETTINGS, "encryption_key"))
+        req = (Path(__file__).parent.parent / "requirements.txt").read_text()
+        self.assertNotIn("cryptography", req)
+        self.assertNotIn("Encryption", bot.health_text(None))
 
 class TestVectors(unittest.TestCase):
     def _records(self):

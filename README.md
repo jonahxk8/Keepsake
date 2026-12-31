@@ -448,7 +448,7 @@ takes a safety snapshot of current data first. Owner only.
 
 **30. Health (v10)**
 `/health` (owner only): Discord, database, storage, auth mode,
-background tasks, voice deps, backups, metrics, encryption status.
+background tasks, voice deps, backups, metrics.
 `/health export:true` also attaches the latest metrics snapshot
 file (snapshots are written hourly under `DATA_DIR/metrics/`,
 rotated, no private data). There is no Prometheus server — that
@@ -493,21 +493,10 @@ message link — a dead link is never presented as working.
   private-server behaviour, with sensitive actions owner-only.
   All optional variables are listed in `.env.example`; every one
   has a safe default.
-- **Optional encryption at rest (v10.2).** Set
-  `KEEPSAKE_ENCRYPTION_KEY` and sealed letters/duas are encrypted
-  (Fernet, authenticated) in both the database and the JSON
-  mirror; existing sealed bodies are migrated in place on first
-  boot, backup first, verified, idempotent. Generate a key:
-
-  ```
-  python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-  ```
-
-  **Lose the key and the sealed letters are gone forever** — there
-  is no recovery. Save it somewhere safe outside Railway too.
-  Unset = access-controlled plaintext, with a warning in the logs
-  and `/health`. A wrong key blocks sealed features loudly (the
-  rest of Keepsake keeps running) and never overwrites ciphertext.
+- **Sealed content is access-controlled.** Only the author and
+  recipient can open a sealed letter/dua; sealed bodies never
+  appear in search results, logs, or exports for anyone else.
+  There is no key to configure or keep.
 - **Channel routing by ID (v10.2).** `/setup` saves channel ids;
   routing uses them after that, so renaming #memories etc. no
   longer breaks auto-indexing. Name lookup remains the fallback.
@@ -526,7 +515,7 @@ message link — a dead link is never presented as working.
 First-boot log lines to expect:
 
 ```
-Keepsake v10.2.0 starting (env=production, auth=..., db=sqlite, data=/data)
+Keepsake v10.2.1 starting (env=production, auth=..., db=sqlite, data=/data)
 Migration memories: imported (N records, 0 invalid) original JSON untouched
 Voice ready: ffmpeg=yes opus=yes nacl=yes
 Synced N slash commands
@@ -933,12 +922,19 @@ code — only surah names and verse counts, as metadata.
 
 ## Changelog
 
+- **v10.2.1** — removed the encryption-key feature at the
+  owner's request: no key to configure, sealed letters/duas are
+  access-controlled storage (author/recipient-only open, never in
+  search/logs/exports for others), `cryptography` dependency
+  dropped. Any ciphertext the short-lived v10.2 option wrote is
+  migrated back to plaintext automatically on boot if its key is
+  still in the environment (backup first, verified); without it,
+  those records are preserved untouched and sealed features
+  pause rather than overwrite anything.
+
 - **v10.2.0** — guided `/onboard` wizard (persisted progress);
   custom reminders (`/remind`, timezone-aware, repeating,
-  restart-safe, exactly-once); optional encryption at rest for
-  sealed letters/duas (`KEEPSAKE_ENCRYPTION_KEY`, Fernet via
-  pinned `cryptography==44.0.3`, backup-first migration, wrong
-  key blocks sealed features only); paged SQL list/search +
+  restart-safe, exactly-once); paged SQL list/search +
   stats/timeline aggregates; local TF-IDF vector similarity
   blended into unified search (stdlib, not AI embeddings);
   hourly rotated metrics snapshots + `/health export`; channel

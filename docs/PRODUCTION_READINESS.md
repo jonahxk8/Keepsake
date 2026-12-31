@@ -91,7 +91,7 @@ Keepsake is not claimed flawless.
 
 ## Release engineering
 - [x] **done** — Pinned deps (`discord.py==2.7.1`,
-  `PyNaCl==1.5.0`, `cryptography==44.0.3`), Python 3.12 consistent across
+  `PyNaCl==1.5.0`), Python 3.12 consistent across
   `.python-version` / `runtime.txt` / nixpacks.
 - [x] **done** — Env validation at startup with clear log lines;
   missing `DISCORD_TOKEN` exits with instructions, not a mystery
@@ -110,15 +110,15 @@ Keepsake is not claimed flawless.
   abbreviations, offsets), daily/weekly repeats, self/both,
   persisted, restart recovery, exactly-once firing (state saved
   before send), authorized-only, rate-limited, fake-clock tests.
-- [x] **done** — Optional encryption at rest for sealed
-  letters/duas: Fernet (pinned `cryptography==44.0.3`; stdlib
-  has no sound AEAD), key from `KEEPSAKE_ENCRYPTION_KEY` only,
-  encrypted in DB + JSON mirror + records projection,
-  backup-first verified idempotent migration, tamper/wrong-key/
-  unset-key tested. Unset key = access-controlled plaintext with
-  log + health warning. Wrong key blocks sealed features only
-  and never overwrites ciphertext. Lose the key, lose the
-  letters — documented in README.
+- [x] **done (v10.2.1)** — Encryption-key feature removed at
+  the owner's request. Sealed letters/duas are access-controlled
+  storage (author/recipient-only open; never in search, logs, or
+  exports for others), no key to configure, `cryptography`
+  dependency dropped. Legacy v10.2 ciphertext, if any exists,
+  is migrated back to plaintext on boot when its key is still in
+  the environment (backup first, verified, idempotent, stdlib
+  decrypt-only recovery); without it, records are preserved
+  untouched and sealed features pause. Both paths tested.
 - [x] **done** — Channel routing by persisted ID from `/setup`
   (backfilled by name once); renames no longer break indexing.
 - [x] **done** — Suite: 452 tests. Load test (mocked, 10k
@@ -131,8 +131,9 @@ Keepsake is not claimed flawless.
    shared cache + distributed locks.
 3. Vector search is local TF-IDF similarity, not AI semantic
    embeddings (by design; no paid API, no model download).
-4. Encryption is opt-in via env key; key management is the
-   owner's responsibility and loss is unrecoverable.
+4. Sealed content is access-controlled, not encrypted at rest
+   (owner's choice, v10.2.1); a stolen database/backup would
+   expose sealed bodies to whoever holds the files.
 5. No external metrics server (snapshot files only).
 6. CI workflow file held locally (GitHub App lacks Workflows
    permission); everything else ships.
