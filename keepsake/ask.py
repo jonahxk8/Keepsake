@@ -1,4 +1,8 @@
-"""Islam Q&A engine — retrieval-grounded, free, no paid AI.
+"""Islam Q&A engine — Keepsake's own engine. No AI providers,
+no LLM, no keys: a 200+ entry curated cited knowledge pack
+(keepsake/knowledge.py plus below), robust question
+understanding, multi-formulation retrieval with relevance
+ranking (bot.py fetches), and structured composition.
 
 Inspired by jarvis-army's Islam mode: comprehension first, real
 verses with Surah:Ayah citation + translation, calm firm
@@ -23,7 +27,10 @@ retrieved quote carries the wording.
 
 from __future__ import annotations
 
+import difflib
 import re
+
+from keepsake.knowledge import KNOWLEDGE_EXTRA
 
 # ---------------------------------------------------------------- pack
 # topic key -> {match: [phrases], answer: str, citations: [str],
@@ -102,7 +109,7 @@ KNOWLEDGE = {
         "search": "clean earth wipe faces hands",
     },
     "fasting": {
-        "match": ["why fast", "muslims fast", "fasting", "ramadan fast", "sawm", "fast",
+        "match": ["why fast", "why do we fast", "why fasting", "fast in ramadan", "muslims fast", "fasting", "ramadan fast", "sawm", "fast",
                   "purpose of fasting"],
         "answer": "Allah states the purpose Himself: fasting was "
                   "prescribed 'so that you may attain taqwa' — "
@@ -272,6 +279,11 @@ KNOWLEDGE = {
                   "trust rather than arguing it.",
         "citations": ["Sahih al-Bukhari 5590", "Quran 31:6"],
         "search": "idle talk mislead path Allah",
+        "differences": "Majority classical scholars prohibit "
+                       "instruments; singing without instruments and "
+                       "the duff are widely permitted, and some "
+                       "scholars permit more. Lyrics promoting sin "
+                       "are prohibited by agreement.",
     },
     "dogs": {
         "match": ["dogs", "dog haram", "keep a dog", "dogs impurity"],
@@ -528,15 +540,17 @@ KNOWLEDGE = {
     },
 }
 
+KNOWLEDGE.update(KNOWLEDGE_EXTRA)
+
 # Intent patterns, checked in order.
 _BAIT = re.compile(
     r"\b(allah is (fake|dead)|muhammad was a (pedophile|terrorist)|"
     r"islam is (evil|cancer)|muslims are (terrorists|evil)|"
     r"your (god|prophet) is)\b", re.I)
 _RULING = re.compile(
-    r"\b(is it haram for me|can i|am i allowed|should i|"
+    r"\b(is it haram|is it halal|can i|am i allowed|should i|"
     r"my situation|i did|i have done|divorce my|talaq|"
-    r"medical|doctor|invest|loan for me)\b", re.I)
+    r"permissible|allowed in islam|haram or halal)\b", re.I)
 _VERSE = re.compile(
     r"\b(verse|ayah|surah|quran says|quranic)\b.*\b(about|on|for)\b|"
     r"\bwhat does the quran say\b", re.I)
@@ -544,7 +558,15 @@ _HADITH = re.compile(r"\bhadith\b", re.I)
 _DUA = re.compile(r"\b(dua|supplication|adhkar|dhikr)\b", re.I)
 _MISCONCEPTION = re.compile(
     r"\b(why do muslims|why does islam|islam (says|teaches|promotes)|"
-    r"does islam|is it true that|muslims believe)\b", re.I)
+    r"does islam|is it true that|muslims believe|"
+    r"islam spread|oppress|forced)\b", re.I)
+_COMPARISON = re.compile(
+    r"\b(difference between|differ|vs\.?|versus|compare|"
+    r"better than|which is better)\b", re.I)
+_DEEP = re.compile(
+    r"\b(explain|in detail|detailed|deep|why|how does|how do|"
+    r"evidence|proof|history|meaning|wisdom behind|"
+    r"tell me about|everything about)\b", re.I)
 
 _STOPWORDS = {
     "what", "does", "islam", "say", "about", "the", "a", "an", "in",
@@ -552,21 +574,152 @@ _STOPWORDS = {
     "quran", "verse", "ayah", "hadith", "dua", "tell", "me",
     "please", "explain", "and", "or", "with", "that", "this",
     "from", "it", "its", "be", "can", "you", "i", "we", "they",
+    "islamic", "muslim", "allah", "prophet", "muhammad", "really",
+    "actually", "just", "like", "get", "got", "know", "want",
 }
 
 _FOLLOWUP = re.compile(
     r"^(what about|and|also|source|sources|proof|evidence|"
-    r"more|explain more|why|how so|really|ok but|but)\b", re.I)
+    r"more|explain more|more detail|why|how so|really|ok but|but|"
+    r"go on|continue|elaborate)\b", re.I)
+
+# Arabic-script and transliteration/slang variants -> canonical
+# English topic words, so صلاة / salat / namaz / salaah all land
+# on the same pack entries.
+_ARABIC_WORDS = {
+    "الله": "allah", "صلاة": "prayer salah", "الصلاة": "prayer salah",
+    "صوم": "fasting", "نصوم": "fasting", "صيام": "fasting", "الصيام": "fasting ramadan", "رمضان": "ramadan",
+    "زكاة": "zakat", "حج": "hajj", "وضوء": "wudu", "قرآن": "quran",
+    "القرآن": "quran", "حديث": "hadith", "دعاء": "dua",
+    "توحيد": "tawhid", "شرك": "shirk", "جنة": "jannah paradise",
+    "نار": "jahannam hell", "جهنم": "jahannam hell",
+    "ملائكة": "angels", "جن": "jinn", "شيطان": "shaytan",
+    "نكاح": "nikah marriage", "طلاق": "talaq divorce",
+    "حجاب": "hijab", "جهاد": "jihad", "ربا": "riba interest",
+    "خمر": "alcohol", "خنزير": "pork", "توبة": "repentance tawbah",
+    "صبر": "patience sabr", "شكر": "gratitude shukr",
+    "مسجد": "mosque masjid", "أذان": "adhan", "جمعة": "jumuah friday",
+    "عيد": "eid", "عمرة": "umrah", "كعبة": "kaaba",
+    "نبي": "prophet", "رسول": "messenger", "محمد": "muhammad",
+    "عيسى": "jesus isa", "موسى": "musa moses", "إبراهيم": "ibrahim",
+    "حلال": "halal", "حرام": "haram", "سنة": "sunnah",
+    "بدعة": "bidah", "مذهب": "madhhab", "فتوى": "fatwa",
+    "ذكر": "dhikr", "استغفار": "istighfar forgiveness",
+    "قيامة": "day judgement", "آخرة": "afterlife",
+    "قدر": "qadr decree", "إيمان": "iman faith",
+    "إحسان": "ihsan", "نفاق": "hypocrisy", "كفر": "kufr",
+    "غسل": "ghusl", "تيمم": "tayammum", "جنازة": "janazah funeral",
+    "ميراث": "inheritance", "صدقة": "sadaqah charity",
+    "أذكار": "adhkar", "وتر": "witr", "تهجد": "tahajjud",
+    "تراويح": "taraweeh", "اعتكاف": "itikaf",
+    "ليلة القدر": "laylat qadr", "عرفات": "arafah",
+    "سحور": "suhoor", "إفطار": "iftar", "فجر": "fajr",
+    "مغرب": "maghrib", "عشاء": "isha", "ظهر": "dhuhr",
+    "عصر": "asr", "قبلة": "qibla", "إمام": "imam",
+    "خطبة": "khutbah", "محرم": "mahram", "مهر": "mahr",
+    "عدة": "iddah", "خلع": "khula", "زنا": "zina",
+    "غيبة": "backbiting ghibah", "حسد": "envy hasad",
+    "كبر": "arrogance pride", "غضب": "anger",
+    "والدين": "parents", "يتيم": "orphan",
+    "سحر": "magic sihr", "عين": "evil eye",
+    "رقية": "ruqyah", "أسماء الله": "names allah",
+    "كرسي": "ayat kursi", "فاتحة": "fatiha", "كهف": "kahf",
+    "يس": "ya sin", "ملك": "mulk", "إخلاص": "ikhlas",
+    "لماذا": "why", "كيف": "how", "ما": "what", "هل": "is",
+    "حكم": "ruling", "يجوز": "allowed halal", "القلق": "anxiety",
+    "الحزن": "grief anxiety", "هي": "", "هو": "",
+}
+_VARIANTS = {
+    "salat": "salah", "salaah": "salah", "namaz": "salah",
+    "namaaz": "salah", "wudhu": "wudu", "wuzu": "wudu",
+    "ramzan": "ramadan", "ramadhan": "ramadan", "roza": "fasting",
+    "zakaat": "zakat", "zakath": "zakat", "haj": "hajj",
+    "umra": "umrah", "quraan": "quran", "koran": "quran",
+    "hadeeth": "hadith", "hadis": "hadith", "duaa": "dua",
+    "doa": "dua", "tauheed": "tawhid", "tawheed": "tawhid",
+    "shirk": "shirk", "jannah": "jannah", "jannat": "jannah",
+    "jahannum": "jahannam", "masjid": "mosque", "azan": "adhan",
+    "jummah": "jumuah", "jumma": "jumuah", "eid": "eid",
+    "nikkah": "nikah", "talak": "talaq", "khula": "khula",
+    "hijaab": "hijab", "purdah": "hijab", "jehad": "jihad",
+    "riba": "riba", "sood": "riba interest", "sharab": "alcohol",
+    "tauba": "tawbah repentance", "sabar": "sabr patience",
+    "shukar": "shukr gratitude", "masala": "ruling",
+    "masla": "ruling", "fatwa": "fatwa", "mufti": "mufti",
+    "imam": "imam", "sheikh": "scholar", "shaykh": "scholar",
+    "ustadh": "scholar", "alim": "scholar", "ulama": "scholars",
+    "deen": "religion islam", "dunya": "world life",
+    "akhirah": "afterlife", "akhira": "afterlife",
+    "qiyamah": "day judgement", "qiyama": "day judgement",
+    "sunnat": "sunnah", "bidat": "bidah", "mazhab": "madhhab",
+    "fiqh": "fiqh ruling", "aqeedah": "aqidah belief",
+    "aqidah": "aqidah belief", "seerah": "seerah prophet life",
+    "sirah": "seerah", "sahaba": "companions", "sahabah": "companions",
+    "tabiun": "successors", "ghusl": "ghusl", "janaza": "janazah",
+    "mayyit": "deceased funeral", "qabr": "grave", "barzakh": "barzakh",
+    "dajjal": "dajjal", "mahdi": "mahdi", "isa": "jesus isa",
+    "musa": "musa moses", "ibrahim": "ibrahim abraham",
+    "yusuf": "yusuf joseph", "maryam": "maryam mary",
+    "khadija": "khadijah", "ayesha": "aisha", "aishah": "aisha",
+    "umar": "umar", "omar": "umar", "usman": "uthman",
+    "ali": "ali", "bilal": "bilal", "hamza": "hamzah",
+    "haram": "haram", "halal": "halal", "makruh": "makruh disliked",
+    "mustahab": "recommended sunnah", "fard": "obligatory fard",
+    "wajib": "obligatory wajib", "nafl": "voluntary nafl",
+    "sunnah": "sunnah", "sharia": "sharia", "shariah": "sharia",
+    "hukm": "ruling", "dalil": "evidence proof",
+    "ijma": "consensus ijma", "qiyas": "analogy qiyas",
+    "ijtihad": "ijtihad", "taqlid": "following madhhab",
+    "tasawwuf": "sufism", "sufi": "sufism", "shia": "shia",
+    "sunni": "sunni", "salafi": "salafi", "wahabi": "wahhabi",
+    "wahhabi": "wahhabi", "deobandi": "madhhab hanafi",
+    "barelvi": "sufism", "ahle": "ahl", "hadees": "hadith",
+    "inshallah": "in sha allah", "mashallah": "masha allah",
+    "alhamdulillah": "alhamdulillah praise", "astaghfirullah": "istighfar",
+    "subhanallah": "subhanallah dhikr", "bismillah": "bismillah",
+    "wallahi": "wallahi oath", "bro": "", "bruh": "", "fr": "",
+    "tbh": "", "ngl": "", "pls": "please", "plz": "please",
+    "u": "you", "ur": "your", "wanna": "want to", "gonna": "going to",
+    "aint": "is not", "dont": "do not", "cant": "cannot",
+    "isnt": "is not", "doesnt": "does not",
+}
+
+
+def normalize(question: str) -> str:
+    """Canonical form for matching: Arabic-script words mapped to
+    English topics, transliteration/slang variants folded,
+    punctuation stripped, whitespace collapsed."""
+    text = " " + (question or "").lower() + " "
+    for arabic, english in sorted(_ARABIC_WORDS.items(),
+                                  key=lambda kv: -len(kv[0])):
+        if arabic in text:
+            text = text.replace(arabic, f" {english} ")
+    text = re.sub(r"[^a-z0-9' ]", " ", text)
+    words = []
+    for word in text.split():
+        word = word.strip("'")
+        replacement = _VARIANTS.get(word, word)
+        words.extend(replacement.split())
+    return " " + " ".join(words) + " "
+
+
+def detect_language(text: str) -> str:
+    arabic = len(re.findall(r"[؀-ۿ]", text or ""))
+    latin = len(re.findall(r"[A-Za-z]", text or ""))
+    return "ar" if arabic > latin and arabic >= 3 else "en"
 
 
 def classify(question: str) -> str:
-    """Intent: bait | ruling | verse | hadith | dua |
+    """Intent: bait | comparison | ruling | dua | hadith | verse |
     misconception | general."""
-    text = (question or "").strip()
-    if _BAIT.search(text):
+    text = normalize(question)
+    if _BAIT.search(question or "") or _BAIT.search(text):
         return "bait"
+    if _COMPARISON.search(text):
+        return "comparison"
     if _RULING.search(text) and re.search(
-            r"\b(haram|halal|allowed|sin|divorce|talaq)\b", text, re.I):
+            r"\b(haram|halal|allowed|sin|divorce|talaq|permissible|"
+            r"makruh|obligatory)\b", text):
         return "ruling"
     if _DUA.search(text):
         return "dua"
@@ -579,59 +732,265 @@ def classify(question: str) -> str:
     return "general"
 
 
+def is_deep(question: str, intent: str) -> bool:
+    text = normalize(question)
+    if len(text.split()) >= 14:
+        return True
+    return bool(_DEEP.search(text)) and intent != "dua"
+
+
+def _phrase_score(phrase: str, text: str, words: set) -> float:
+    phrase = normalize(phrase).strip()
+    if re.search(rf"\b{re.escape(phrase)}\b", text):
+        return len(phrase) + 10
+    phrase_words = [w for w in phrase.split() if w not in _STOPWORDS]
+    if not phrase_words:
+        return 0.0
+    hits = sum(1 for w in phrase_words if w in words)
+    if hits == len(phrase_words) and len(phrase_words) > 1:
+        return len(phrase) * 0.7
+    if hits and len(phrase_words) == 1:
+        return len(phrase)
+    return 0.0
+
+
 def pack_entry(question: str) -> tuple[str, dict] | tuple[None, None]:
-    """Best curated entry for a question, by phrase match."""
-    text = " " + re.sub(r"[^a-z0-9' ]", " ", (question or "").lower()) + " "
-    best, best_score = None, 0
+    """Best curated entry: exact phrase match first, then word
+    overlap, then fuzzy (misspellings) against match phrases."""
+    text = normalize(question)
+    words = set(text.split())
+    best, best_score = None, 0.0
     for key, entry in KNOWLEDGE.items():
-        score = 0
+        score = 0.0
         for phrase in entry["match"]:
-            if re.search(rf"\b{re.escape(phrase)}\b", text):
-                score = max(score, len(phrase))
-        if score > best_score:
+            score = max(score, _phrase_score(phrase, text, words))
+        # The entry key itself is a topic phrase.
+        score = max(score, _phrase_score(key, text, words) * 0.9)
+        if score >= best_score and score > 0:
             best, best_score = (key, entry), score
-    return best if best else (None, None)
+    if best and best_score >= 4:
+        return best
+    # Fuzzy pass for misspellings ("zakaat", "hijabb", "ramdan").
+    content = [w for w in words if w not in _STOPWORDS and len(w) >= 4]
+    if not content:
+        return (None, None)
+    best, best_ratio = None, 0.0
+    for key, entry in KNOWLEDGE.items():
+        for phrase in entry["match"]:
+            for phrase_word in phrase.split():
+                if len(phrase_word) < 4:
+                    continue
+                for word in content:
+                    ratio = difflib.SequenceMatcher(
+                        None, word, phrase_word).ratio()
+                    if ratio > best_ratio:
+                        best, best_ratio = (key, entry), ratio
+    if best and best_ratio >= 0.82:
+        return best
+    return (None, None)
+
+
+def pack_entries(question: str, limit: int = 3) -> list:
+    """Top pack entries for compound/comparison questions."""
+    text = normalize(question)
+    words = set(text.split())
+    scored = []
+    for key, entry in KNOWLEDGE.items():
+        score = 0.0
+        for phrase in entry["match"]:
+            score = max(score, _phrase_score(phrase, text, words))
+        if score >= 6:
+            scored.append((score, key, entry))
+    scored.sort(key=lambda item: -item[0])
+    out, seen = [], set()
+    for _score, key, entry in scored:
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((key, entry))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def split_compound(question: str) -> list:
+    """Split 'what is zakat and why do we fast?' into parts.
+    Only splits on clear conjunctions between question clauses."""
+    text = (question or "").strip().rstrip("?")
+    parts = re.split(
+        r"\s+(?:and also|also|and)\s+(?=(?:what|why|how|is|are|do|"
+        r"does|can|who|when|where)\b)", text, flags=re.I)
+    parts = [p.strip(" ,") for p in parts if len(p.strip()) >= 8]
+    return parts if len(parts) > 1 else [question]
+
+
+_SYNONYMS = {
+    "prayer": "salah worship", "fasting": "sawm ramadan",
+    "charity": "zakat sadaqah", "pilgrimage": "hajj",
+    "marriage": "nikah spouse", "divorce": "talaq",
+    "interest": "riba usury", "alcohol": "wine intoxicant khamr",
+    "pork": "swine pig", "women": "female wives",
+    "prophet": "messenger rasul", "god": "allah creator",
+    "heaven": "jannah paradise", "hell": "jahannam fire",
+    "sin": "haram disobedience", "repent": "tawbah forgiveness",
+    "parents": "mother father", "children": "kids offspring",
+    "money": "wealth finance", "food": "eat halal",
+    "death": "grave afterlife", "grave": "barzakh burial",
+    "angels": "malaika jibreel", "demons": "jinn shaytan",
+    "jesus": "isa christ maryam", "moses": "musa",
+    "abraham": "ibrahim", "noah": "nuh", "joseph": "yusuf",
+    "mary": "maryam", "war": "fighting jihad battle",
+    "peace": "salam mercy", "mercy": "rahma compassion",
+    "justice": "adl fairness", "patience": "sabr",
+    "gratitude": "shukr thankful", "anger": "rage wrath",
+    "envy": "hasad jealousy", "pride": "arrogance kibr",
+    "lying": "falsehood dishonesty", "stealing": "theft",
+    "gambling": "maysir betting", "music": "singing instruments",
+    "dogs": "dog animal", "images": "pictures statues",
+    "knowledge": "ilm learning", "ignorance": "jahiliyyah",
+}
 
 
 def extract_topic(question: str, entry: dict | None = None) -> str:
-    """Retrieval query: the pack's curated search when matched,
-    else the question's content words."""
     if entry and entry.get("search"):
         return entry["search"]
-    words = [w for w in re.findall(r"[a-z']+", (question or "").lower())
+    words = [w for w in normalize(question).split()
              if w not in _STOPWORDS and len(w) > 2]
     return " ".join(words[:6])
 
 
+def search_queries(question: str, entry: dict | None = None) -> list:
+    """Multiple retrieval formulations: curated query, content
+    words, synonym-expanded words. Deduped, order preserved."""
+    queries = []
+    if entry and entry.get("search"):
+        queries.append(entry["search"])
+    words = [w for w in normalize(question).split()
+             if w not in _STOPWORDS and len(w) > 2]
+    if words:
+        queries.append(" ".join(words[:6]))
+    expanded = []
+    for word in words[:5]:
+        expanded.append(word)
+        if word in _SYNONYMS:
+            expanded.extend(_SYNONYMS[word].split()[:2])
+    if expanded:
+        queries.append(" ".join(dict.fromkeys(expanded))[:80])
+    seen, out = set(), []
+    for query in queries:
+        key = query.lower()
+        if key not in seen and query.strip():
+            seen.add(key)
+            out.append(query)
+    return out[:3]
+
+
+def relevance(text: str, question: str, entry: dict | None = None) -> float:
+    """Keyword-overlap relevance of retrieved evidence to the
+    question/entry. Used to rank and filter loosely-related
+    evidence so it never pollutes an answer."""
+    haystack = set(normalize(text).split())
+    needles = set()
+    for source in (question, (entry or {}).get("search", "")):
+        needles.update(w for w in normalize(source).split()
+                       if w not in _STOPWORDS and len(w) > 2)
+    if not needles or not haystack:
+        return 0.0
+    hits = sum(1 for w in needles if w in haystack)
+    return hits / max(1, min(len(needles), 6))
+
+
+def rank_evidence(evidence: dict, question: str,
+                  entry: dict | None = None,
+                  threshold: float = 0.18) -> dict:
+    """Sort ayahs/hadith by relevance (sahih-graded hadith first
+    on ties), drop below-threshold items when better ones exist,
+    dedupe by reference."""
+    def ayah_score(ayah):
+        if ayah.get("cited"):
+            return 2.0
+        return relevance(
+            (ayah.get("translation") or "") + " " + ayah.get("key", ""),
+            question, entry)
+
+    def hadith_score(item):
+        if item.get("cited"):
+            return 2.0
+        score = relevance(item.get("text", ""), question, entry)
+        grades = " ".join(item.get("grades") or []).lower()
+        if "sahih" in grades:
+            score += 0.15
+        elif "hasan" in grades:
+            score += 0.07
+        elif "da" in grades and "if" in grades:
+            score -= 0.1
+        if item.get("collection") in ("bukhari", "muslim"):
+            score += 0.1
+        return score
+
+    out = dict(evidence or {})
+    for kind, scorer, key_field in (
+            ("ayahs", ayah_score, "key"), ("hadith", hadith_score, None)):
+        items = list(out.get(kind) or [])
+        seen, deduped = set(), []
+        for item in items:
+            marker = (item.get(key_field) if key_field else
+                      (item.get("collection_name"), item.get("number")))
+            if marker in seen:
+                continue
+            seen.add(marker)
+            deduped.append(item)
+        scored = sorted(deduped, key=scorer, reverse=True)
+        cited = [i for i in scored if i.get("cited")]
+        # Loose keyword matches never pollute an answer that
+        # already has the pack's own cited evidence.
+        any_cited = any(
+            i.get("cited")
+            for group in (out.get("ayahs") or [],
+                          out.get("hadith") or [])
+            for i in group)
+        bar = 0.5 if any_cited else threshold
+        strong = [i for i in scored if scorer(i) >= bar]
+        out[kind] = (strong or scored[:1]) if scored else []
+    return out
+
+
 def resolve_followup(question: str, memory: dict | None) -> dict | None:
-    """If this looks like a follow-up ('what about…', 'source?')
-    and there is a last topic, resolve against it. Returns the
-    memory to reuse, or None for a fresh question."""
+    """Follow-ups ('what about…', 'source?', 'more detail')
+    resolve against the last topic."""
     if not memory or not memory.get("topic"):
         return None
     text = (question or "").strip()
-    if len(text.split()) <= 6 and _FOLLOWUP.search(text):
+    if len(text.split()) <= 7 and _FOLLOWUP.search(text):
         return memory
-    if text.lower().rstrip("?") in ("source", "sources", "proof",
-                                     "evidence", "more"):
+    if text.lower().rstrip("?") in (
+            "source", "sources", "proof", "evidence", "more",
+            "more detail", "explain", "why", "elaborate"):
         return memory
     return None
 
 
-def _evidence_lines(evidence: dict) -> list:
+def wants_more_detail(question: str) -> bool:
+    return bool(re.search(
+        r"\b(more detail|explain more|elaborate|go deeper|"
+        r"in detail|full explanation)\b", normalize(question)))
+
+
+def _evidence_lines(evidence: dict, deep: bool = False) -> list:
     lines = []
-    for ayah in (evidence.get("ayahs") or [])[:3]:
+    for ayah in (evidence.get("ayahs") or [])[:4 if deep else 3]:
         translation = (ayah.get("translation") or "").strip()
         if translation:
             lines.append(f"Quran {ayah['key']}: \"{translation}\"")
         elif ayah.get("arabic"):
             lines.append(f"Quran {ayah['key']}: {ayah['arabic']}")
-    for hadith in (evidence.get("hadith") or [])[:2]:
+    for hadith in (evidence.get("hadith") or [])[:3 if deep else 2]:
         grade = (f" · grade: {', '.join(hadith['grades'])}"
                  if hadith.get("grades") else "")
         text = hadith["text"]
-        if len(text) > 420:
-            text = text[:417].rsplit(" ", 1)[0] + "…"
+        limit = 650 if deep else 420
+        if len(text) > limit:
+            text = text[:limit - 3].rsplit(" ", 1)[0] + "…"
         lines.append(
             f"{hadith['collection_name']} {hadith['number']}{grade}: "
             f"\"{text}\"")
@@ -641,14 +1000,22 @@ def _evidence_lines(evidence: dict) -> list:
             text = text[:417].rsplit(" ", 1)[0] + "…"
         lines.append(f"Hisn al-Muslim ({dua.get('category', 'dua')}): "
                      f"\"{text}\"")
+    for item in (evidence.get("tafsir") or [])[:1]:
+        text = item.get("text", "")
+        if len(text) > 600:
+            text = text[:597].rsplit(" ", 1)[0] + "…"
+        lines.append(
+            f"Tafsir on Quran {item['key']} "
+            f"({item.get('name', 'tafsir')}): {text}")
     return lines
 
 
 def compose(question: str, intent: str, entry: dict | None,
-            evidence: dict) -> str:
-    """Plain answer: direct answer first, cited evidence after.
-    Only retrieved text is quoted; with no pack entry and no
-    evidence it says so instead of inventing an answer."""
+            evidence: dict, deep: bool = False) -> str:
+    """Structured answer: direct answer → detail → differences →
+    cited evidence → references. Only retrieved text is quoted.
+    Thin evidence is stated honestly with the closest cited
+    material, never invented."""
     if intent == "bait":
         return ("I'm not going to trade insults. If you have a real "
                 "question about Islam — a verse, a practice, a claim "
@@ -657,7 +1024,14 @@ def compose(question: str, intent: str, entry: dict | None,
     lines = []
     if entry:
         lines.append(entry["answer"])
-    evidence_lines = _evidence_lines(evidence or {})
+        if deep and entry.get("detail"):
+            lines.append("")
+            lines.append(entry["detail"])
+        if entry.get("differences"):
+            lines.append("")
+            lines.append("Where scholars differ: "
+                         + entry["differences"])
+    evidence_lines = _evidence_lines(evidence or {}, deep=deep)
     if evidence_lines:
         if lines:
             lines.append("")
@@ -667,16 +1041,17 @@ def compose(question: str, intent: str, entry: dict | None,
         lines.append("")
         lines.append("References: " + " · ".join(entry["citations"]))
     if not lines:
-        return ("I couldn't find anything solid on that in the Quran, "
-                "hadith or duas I can search, and I'd rather say so "
-                "than make something up. Try rephrasing with the key "
-                "word — for example \"what does Islam say about "
-                "patience\" or \"hadith about intentions\".")
+        return ("I don't have a solid cited answer for that exact "
+                "question yet, and I'd rather say so than make "
+                "something up. Try the key word on its own — "
+                "\"patience\", \"zakat\", \"what does Islam say about "
+                "anger\" — or ask about a verse, hadith or dua and "
+                "I'll bring the source text itself.")
     if intent == "ruling":
         lines.append("")
-        lines.append("That's the general information — for your own "
-                     "situation, ask a scholar who can hear the full "
-                     "details. I don't give fatwas.")
+        lines.append("That's the general ruling and the factors "
+                     "scholars weigh — for your exact situation, "
+                     "ask a scholar who can hear the full details.")
     body = "\n".join(lines)
     if len(body) > 3900:
         body = body[:3897].rsplit("\n", 1)[0] + "…"

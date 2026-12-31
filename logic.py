@@ -2418,18 +2418,29 @@ def parse_quran_verse(payload: dict | None, translation_id: int = 20) -> dict | 
     except ValueError:
         return None
     words = []
+    word_details = []
     for w in verse.get("words") or []:
         if not isinstance(w, dict) or w.get("char_type_name") != "word":
             continue
         text = (w.get("text_uthmani") or w.get("text") or "").strip()
         if text:
             words.append(text)
+            tl = w.get("transliteration") or {}
+            tr = w.get("translation") or {}
+            word_details.append({
+                "arabic": text,
+                "transliteration": (tl.get("text") or "").strip()
+                if isinstance(tl, dict) else "",
+                "translation": (tr.get("text") or "").strip()
+                if isinstance(tr, dict) else "",
+            })
     return {
         "key": key,
         "surah": surah,
         "ayah": ayah,
         "arabic": (verse.get("text_uthmani") or "").strip(),
         "words": words,
+        "word_details": word_details,
         "transliteration": transliteration,
         "translation": translation,
         "juz": verse.get("juz_number"),
@@ -3666,6 +3677,54 @@ def render_underlined_arabic(words: list, index: int | None,
     return " ".join(parts)
 
 
+def render_underlined_words(words: list, index: int | None) -> str:
+    """English-letter (transliteration) words with the current
+    one underlined, in sync with the Arabic. Empty when no
+    transliteration came back — the line is simply omitted."""
+    words = [str(w) for w in (words or []) if str(w).strip()]
+    if not words:
+        return ""
+    return " ".join(
+        f"__{word}__" if i == index else word
+        for i, word in enumerate(words))
+
+
+def render_underlined_translation(translation: str, glosses: list,
+                                  index: int | None,
+                                  total_words: int = 0) -> str:
+    """Underline the English translation word(s) matching the
+    Arabic word being recited. Uses Quran.com's word-by-word
+    gloss when it appears in the translation (searched from a
+    proportional position so repeated words land in order);
+    otherwise maps proportionally across the translation's
+    words. Never alters the translation text itself."""
+    text = (translation or "").strip()
+    if not text or index is None:
+        return text
+    gloss = ""
+    if glosses and 0 <= index < len(glosses):
+        gloss = str(glosses[index] or "").strip().strip(".,;:!?()[]")
+    total = total_words or len(glosses or []) or 1
+    if gloss:
+        # Search near the proportional position first, then whole.
+        start_at = int(len(text) * index / max(1, total))
+        pattern = re.compile(
+            r"(?<![A-Za-z])" + re.escape(gloss) + r"(?![A-Za-z])",
+            re.I)
+        match = pattern.search(text, max(0, start_at - 40)) or \
+            pattern.search(text)
+        if match:
+            return (text[:match.start()] + "__" + match.group(0)
+                    + "__" + text[match.end():])
+    words = text.split()
+    if not words:
+        return text
+    pos = min(len(words) - 1,
+              int((index + 0.5) * len(words) / max(1, total)))
+    words[pos] = f"__{words[pos]}__"
+    return " ".join(words)
+
+
 class PlaybackClock:
     """Elapsed recitation time for one ayah, excluding paused
     time, so the underline freezes on pause and picks up where
@@ -3758,6 +3817,7 @@ class EditThrottle:
 
 
 def format_player_body(*, arabic: str, translation: str,
+                       transliteration: str = "",
                        translation_name: str, label: str,
                        position: int, total: int, reciter: str,
                        volume: int, paused: bool,
@@ -3774,13 +3834,13 @@ def format_player_body(*, arabic: str, translation: str,
               if translation else "source: Quran.com")
     if not translation:
         translation = "translation didn't load — Arabic only for now."
-    fixed = len(arabic) + len(meta) + len(source) + 8
+    fixed = (len(arabic) + len(transliteration) + len(meta)
+             + len(source) + 12)
     budget = max(80, limit - fixed)
     if len(translation) > budget:
         translation = truncate_text(translation, budget)
-    parts = [p for p in (arabic, translation, meta, source) if p]
-    return "\n\n".join(parts[:2]) + "\n\n" + "\n".join(parts[2:]) \
-        if len(parts) > 2 else "\n\n".join(parts)
+    head = [p for p in (arabic, transliteration, translation) if p]
+    return "\n\n".join(head) + "\n\n" + meta + "\n" + source
 
 
 def parse_ffmpeg_duration(text: str) -> float | None:

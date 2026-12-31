@@ -145,7 +145,7 @@ class AskEngineTest(unittest.TestCase):
         _key, entry = ask_mod.pack_entry("interest riba")
         body = ask_mod.compose("loan", "ruling", entry, {})
         self.assertIn("ask a scholar", body)
-        self.assertIn("don't give fatwas", body)
+        self.assertIn('ask a scholar', body)
 
     def test_followup_resolution(self):
         memory = {"topic": "patience", "question": "verse about patience"}

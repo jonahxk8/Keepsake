@@ -59,13 +59,18 @@ def make_verse_payload(keys, missing_audio=()):
             "verse_key": key,
             "text_uthmani": "بسم الله الرحمن",
             "words": [
-                {"char_type_name": "word", "text_uthmani": w}
-                for w in ("بسم", "الله", "الرحمن")
+                {"char_type_name": "word", "text_uthmani": w,
+                 "transliteration": {"text": tl},
+                 "translation": {"text": tr}}
+                for w, tl, tr in (
+                    ("بسم", "bismi", "In the name"),
+                    ("الله", "Allahi", "of Allah"),
+                    ("الرحمن", "ar-rahmani", "the Most Merciful"))
             ] + [{"char_type_name": "end", "text_uthmani": "١"}],
             "juz_number": 22,
             "page_number": 440,
             "hizb_number": 44,
-            "translations": [{"resource_id": 20, "text": "test translation"}],
+            "translations": [{"resource_id": 20, "text": "In the name of Allah the Most Merciful"}],
         }
         if key not in missing_audio:
             verse["audio"] = {
@@ -295,7 +300,7 @@ class TestFetchRecitation(unittest.IsolatedAsyncioTestCase):
         for item in queue:
             self.assertTrue(item["url"].startswith("https://verses.quran.com/"))
             self.assertEqual(item["words"], ["بسم", "الله", "الرحمن"])
-            self.assertEqual(item["translation"], "test translation")
+            self.assertEqual(item["translation"], "In the name of Allah the Most Merciful")
 
     async def test_fetch_uses_the_reciter(self):
         # The reciter id goes to the API as the audio parameter.
@@ -622,7 +627,10 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         final = text.messages[0].edits[-1]
         self.assertTrue(final["embed"].title.startswith("finished — Ya-Sin"))
         self.assertIn("3 ayahs", final["embed"].title)
-        self.assertTrue(all(b.disabled for b in final["view"].children))
+        states = {b.label: b.disabled for b in final["view"].children}
+        self.assertFalse(states["replay"])  # replay stays live
+        self.assertTrue(all(v for k, v in states.items()
+                            if k != "replay"))
 
     async def test_recite_range_uses_from_and_to(self):
         channel, guild, member, text = self._setup(keys=("36:2", "36:3"))

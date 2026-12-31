@@ -7070,7 +7070,7 @@ async def fetch_quran_recitation(surah_text, from_ayah, to_ayah, reciter_id,
             "audio": logic.quran_api_audio_id(reciter_id),
             "fields": "text_uthmani",
             "words": "true",
-            "word_fields": "text_uthmani",
+            "word_fields": "text_uthmani,transliteration,translation",
             "per_page": chapter["verses_count"],
         },
         cache_hours=24 * 30,
@@ -7103,6 +7103,12 @@ async def fetch_quran_recitation(surah_text, from_ayah, to_ayah, reciter_id,
             "arabic": verse.get("arabic", ""),
             "translation": verse.get("translation", ""),
             "words": verse.get("words") or [],
+            "transliterations": [
+                d.get("transliteration", "")
+                for d in verse.get("word_details") or []],
+            "glosses": [
+                d.get("translation", "")
+                for d in verse.get("word_details") or []],
             "segments": segments.get(ref),
         })
     if not queue:
@@ -7196,19 +7202,25 @@ class PlayerView(discord.ui.View):
     which then says plainly that the recitation has ended.
     Auth-checked to the two people, same as every command."""
 
-    def __init__(self, paused: bool = False, disabled: bool = False):
+    def __init__(self, paused: bool = False, disabled: bool = False,
+                 finished: bool = False):
         super().__init__(timeout=None)
         buttons = [
             ("play" if paused else "pause", "keepsake_player:pause", 0),
             ("next", "keepsake_player:next", 0),
+            ("replay", "keepsake_player:replay", 0),
             ("stop", "keepsake_player:stop", 0),
             ("volume −", "keepsake_player:vol_down", 1),
             ("volume +", "keepsake_player:vol_up", 1),
         ]
         for label, custom_id, row in buttons:
+            # On the finished message everything disables except
+            # replay, so the surah can be played again from there.
+            button_disabled = disabled and not (
+                finished and label == "replay")
             button = discord.ui.Button(
                 label=label, style=discord.ButtonStyle.secondary,
-                custom_id=custom_id, row=row, disabled=disabled)
+                custom_id=custom_id, row=row, disabled=button_disabled)
             action = custom_id.split(":", 1)[1]
             button.callback = (
                 lambda interaction, a=action: _player_button(interaction, a))
@@ -7222,6 +7234,18 @@ async def _player_button(interaction: discord.Interaction, action: str):
         return
     guild_id = interaction.guild_id
     session = voice_sessions.get(guild_id) if guild_id else None
+    if action == "replay" and session is not None:
+        await interaction.response.defer()
+        if not await voice_replay(guild_id):
+            try:
+                await interaction.followup.send(
+                    embed=message_embed(
+                        "join the voice channel, then tap replay — "
+                        "or run /quran recite again."),
+                    ephemeral=True)
+            except Exception:
+                pass
+        return
     if session is None or session.get("ended"):
         await interaction.response.send_message(
             embed=message_embed("that recitation has ended."),
@@ -7257,9 +7281,18 @@ def _player_embed(session: dict, word_index: int | None = None,
     key = item.get("key") or session.get("current") or ""
     arabic = logic.render_underlined_arabic(
         item.get("words") or [], word_index, item.get("arabic", ""))
+    # English letters in sync: transliteration line underlined
+    # word-for-word, and the matching word underlined in the
+    # translation itself.
+    transliteration = logic.render_underlined_words(
+        item.get("transliterations") or [], word_index)
+    translation = logic.render_underlined_translation(
+        item.get("translation", ""), item.get("glosses") or [],
+        word_index, total_words=len(item.get("words") or []))
     body = logic.format_player_body(
         arabic=arabic,
-        translation=item.get("translation", ""),
+        transliteration=transliteration,
+        translation=translation,
         translation_name=session.get("translation_name", ""),
         label=session.get("label", ""),
         position=session.get("position", 0),
@@ -7302,7 +7335,8 @@ async def _player_edit(session: dict, force: bool = False,
         await message.edit(
             embed=embed,
             view=PlayerView(paused=bool(session.get("paused")),
-                            disabled=disabled))
+                            disabled=disabled,
+                            finished=final is not None))
         throttle.mark_sent(signature, time.monotonic())
     except discord.HTTPException as exc:
         if exc.status == 429:
@@ -7607,6 +7641,47 @@ def voice_skip(guild_id: int) -> bool:
     return True
 
 
+async def voice_replay(guild_id: int) -> bool:
+    """Restart the current surah from ayah 1. Works mid-play,
+    while paused, and from the finished message. Clean state
+    reset, new generation so the old ayah's after-callback is
+    ignored, same player message and volume. False when there
+    is nothing to replay or voice has dropped."""
+    session = voice_sessions.get(guild_id)
+    if session is None or not session.get("full_queue"):
+        return False
+    vc = session.get("voice_client")
+    if vc is None or not vc.is_connected():
+        return False
+    _cancel_highlight(session)
+    _cancel_voice_idle_leave(guild_id)
+    session["gen"] = uuid.uuid4().hex
+    session["queue"] = list(session["full_queue"])
+    session["current"] = None
+    session["current_item"] = None
+    session["position"] = 0
+    session["total"] = len(session["full_queue"])
+    session["stopped"] = False
+    session["ended"] = False
+    session["played"] = False
+    session["skipped"] = 0
+    session["paused"] = False
+    session["word_index"] = None
+    session["timings"] = []
+    session["pending_final"] = None
+    if vc.is_playing() or (hasattr(vc, "is_paused") and vc.is_paused()):
+        try:
+            vc.stop()
+        except Exception:
+            pass
+        # discord.py fires the after-callback on stop; it carries
+        # the old generation and is ignored. Give the player a
+        # beat to actually stop before playing again.
+        await asyncio.sleep(0.05)
+    await _voice_play_next(guild_id)
+    return True
+
+
 def voice_set_volume(guild_id: int, volume) -> int:
     """Set recitation volume (0–150%): live on the playing ayah,
     on following ayahs, shown on the player, and saved as the
@@ -7765,6 +7840,7 @@ async def _voice_recite_locked(guild, member, text_channel, surah_text,
     session = {
         "voice_client": vc,
         "queue": list(queue),
+        "full_queue": list(queue),
         "current": None,
         "current_item": None,
         "position": 0,
@@ -10168,83 +10244,254 @@ async def quran_topic_data(theme: str, state: dict):
     return f"Topic: {topic['name']}", "\n\n".join(parts)
 
 
+ASK_FILE = DATA_DIR / "ask.json"
+
+
+def _ask_state() -> dict:
+    state = load_json(ASK_FILE, {"users": {}})
+    state.setdefault("users", {})
+    return state
+
+
+def _ask_remember(user_id: int, topic: str, intent: str,
+                  question: str, key: str | None) -> None:
+    """Persisted multi-turn memory (survives redeploy): last
+    topic + a short history per person."""
+    try:
+        state = _ask_state()
+        record = state["users"].setdefault(str(user_id), {})
+        record["topic"] = topic
+        record["intent"] = intent
+        record["question"] = question
+        record["key"] = key
+        history = record.setdefault("history", [])
+        history.append({"question": question, "topic": topic,
+                        "key": key, "at": now_iso()})
+        record["history"] = history[-12:]
+        save_json(ASK_FILE, state)
+        ASK_MEMORY[user_id] = record
+    except Exception:
+        logger.exception("ask: could not save memory")
+
+
+def _ask_memory(user_id: int) -> dict | None:
+    if user_id in ASK_MEMORY:
+        return ASK_MEMORY[user_id]
+    record = _ask_state()["users"].get(str(user_id))
+    if record:
+        ASK_MEMORY[user_id] = record
+    return record
+
+
+async def _ask_retrieve(question: str, entry: dict | None,
+                        intent: str, tid: int) -> dict:
+    """Multi-formulation retrieval: Quran topics + word search,
+    hadith across collections, duas when asked, tafsir for the
+    top ayah on deep/verse questions. Ranked and filtered by
+    relevance before composing."""
+    evidence = {"ayahs": [], "hadith": [], "duas": [], "tafsir": []}
+    queries = ask_mod.search_queries(question, entry)
+    # The pack's own cited evidence first — fetched live, always
+    # on-topic, ranked above loose search matches.
+    for citation in (entry or {}).get("citations") or []:
+        match = re.match(r"Quran (\d+):(\d+)(?:-(\d+))?$", citation)
+        if match and len(evidence["ayahs"]) < 3:
+            key = f"{match.group(1)}:{match.group(2)}"
+            try:
+                payload = await fetch_quran(
+                    f"/verses/by_key/{key}",
+                    {"translations": tid, "fields": "text_uthmani"},
+                    cache_hours=24 * 30)
+                verse = logic.parse_quran_verse(payload, tid) \
+                    if payload else None
+                if verse and verse.get("translation"):
+                    evidence["ayahs"].append({
+                        "key": key, "arabic": verse.get("arabic", ""),
+                        "translation": verse["translation"],
+                        "cited": True})
+            except Exception:
+                logger.exception("ask: cited verse fetch failed")
+            continue
+        match = re.match(r"(.+?) (\d+)$", citation)
+        if match and len(evidence["hadith"]) < 2:
+            slug = islamic_mod.collection_slug(match.group(1))
+            if slug:
+                try:
+                    payload = await fetch_islamic(
+                        "/hadith/search",
+                        {"q": match.group(2), "collection": slug,
+                         "limit": 20}, cache_hours=24 * 7)
+                    found = next(
+                        (h for h in (islamic_mod.parse_hadith_search(
+                            payload) if payload else [])
+                         if h["collection"] == slug
+                         and h["number"] == match.group(2)), None)
+                    if found:
+                        found = dict(found, cited=True)
+                        evidence["hadith"].append(found)
+                except Exception:
+                    logger.exception("ask: cited hadith fetch failed")
+    # Quran: topic ayahs for the best query, then word search
+    # across formulations until we have enough.
+    try:
+        for query in queries[:2]:
+            if len(evidence["ayahs"]) >= 4:
+                break
+            payload = await fetch_islamic(
+                "/topics/search", {"q": query}, cache_hours=24 * 7)
+            topics = islamic_mod.parse_topic_search(payload) \
+                if payload else []
+            if topics:
+                payload = await fetch_islamic(
+                    f"/topics/{topics[0]['slug']}", {"per_page": 4},
+                    cache_hours=24 * 7)
+                found = islamic_mod.parse_topic(payload) if payload else None
+                for ayah in (found or {}).get("ayahs", [])[:4]:
+                    if any(a["key"] == ayah["key"]
+                           for a in evidence["ayahs"]):
+                        continue
+                    verse_payload = await fetch_quran(
+                        f"/verses/by_key/{ayah['key']}",
+                        {"translations": tid, "fields": "text_uthmani"},
+                        cache_hours=24 * 30)
+                    verse = logic.parse_quran_verse(verse_payload, tid) \
+                        if verse_payload else None
+                    evidence["ayahs"].append({
+                        "key": ayah["key"],
+                        "arabic": (verse or {}).get("arabic")
+                        or ayah["arabic"],
+                        "translation": (verse or {}).get("translation", ""),
+                    })
+        for query in queries:
+            if len(evidence["ayahs"]) >= 4:
+                break
+            payload = await fetch_quran(
+                "/search", {"q": query, "size": 4}, cache_hours=24)
+            results, _total = logic.parse_quran_search(payload) \
+                if payload else ([], 0)
+            for item in results:
+                if item.get("translation") and not any(
+                        a["key"] == item["key"]
+                        for a in evidence["ayahs"]):
+                    evidence["ayahs"].append(item)
+    except Exception:
+        logger.exception("ask: quran retrieval failed")
+    # Hadith across formulations; ranking puts sahih first.
+    try:
+        for query in queries[:2]:
+            if len(evidence["hadith"]) >= 5:
+                break
+            payload = await fetch_islamic(
+                "/hadith/search", {"q": query, "limit": 4},
+                cache_hours=24)
+            for item in (islamic_mod.parse_hadith_search(payload)
+                         if payload else []):
+                if not any(h["collection_name"] == item["collection_name"]
+                           and h["number"] == item["number"]
+                           for h in evidence["hadith"]):
+                    evidence["hadith"].append(item)
+    except Exception:
+        logger.exception("ask: hadith retrieval failed")
+    if intent == "dua":
+        try:
+            title, body = await dua_data(
+                ask_mod.extract_topic(question, entry))
+            if title:
+                evidence["duas"].append(
+                    {"category": title, "translation": body})
+        except Exception:
+            logger.exception("ask: dua retrieval failed")
+    evidence = ask_mod.rank_evidence(evidence, question, entry)
+    # Tafsir for the strongest ayah on deep/verse/misconception
+    # questions, from the same verified Quran.com endpoint the
+    # /quran tafsir command uses.
+    if intent in ("verse", "misconception") or ask_mod.is_deep(
+            question, intent):
+        if evidence["ayahs"]:
+            key = evidence["ayahs"][0]["key"]
+            try:
+                payload = await fetch_quran(
+                    f"/verses/by_key/{key}",
+                    {"translations": tid, "tafsirs": 169,
+                     "fields": "text_uthmani"},
+                    cache_hours=24 * 30)
+                text = logic.parse_quran_tafsir(payload, 169) \
+                    if payload else None
+                if text:
+                    name = logic.QURAN_TAFSIRS.get(
+                        169, ("Tafsir Ibn Kathir", ""))[0]
+                    evidence["tafsir"].append(
+                        {"key": key, "name": name, "text": text})
+            except Exception:
+                logger.exception("ask: tafsir retrieval failed")
+    return evidence
+
+
+async def _ask_one(user_id: int, question: str,
+                   memory: dict | None) -> tuple[str, str, str | None]:
+    """Answer one (sub-)question. Returns (body, topic, pack key)."""
+    intent = ask_mod.classify(question)
+    if intent == "bait":
+        return ask_mod.compose(question, intent, None, {}), "", None
+    followup = ask_mod.resolve_followup(question, memory)
+    key, entry = ask_mod.pack_entry(question)
+    if entry is None and followup is not None:
+        key, entry = ask_mod.pack_entry(followup.get("question", ""))
+        if entry is None and followup.get("key"):
+            key = followup["key"]
+            entry = ask_mod.KNOWLEDGE.get(key)
+    deep = ask_mod.is_deep(question, intent) or \
+        ask_mod.wants_more_detail(question)
+    state = load_quran()
+    tid = state.get("translation_id", 20)
+    evidence = await _ask_retrieve(question, entry, intent, tid)
+    if intent == "dua" and entry is None and evidence["duas"]:
+        entry = {"answer": "Here is a dua for that, from "
+                           "Hisn al-Muslim:", "citations": []}
+    topic = ask_mod.extract_topic(question, entry)
+    if followup is not None and not entry:
+        topic = followup.get("topic", topic)
+    body = ask_mod.compose(question, intent, entry, evidence, deep=deep)
+    return body, topic, key
+
+
 async def ask_answer(user_id: int, question: str) -> str:
-    """Retrieval-grounded answer. Only retrieved text is quoted;
-    the curated pack gives the direct answer, evidence follows."""
+    """Keepsake's own Islam engine: 200+ entry cited knowledge
+    pack + multi-formulation retrieval with relevance ranking +
+    persisted follow-ups. No AI providers. Compound questions
+    are split and each part answered; comparisons answer both
+    sides."""
     question = (question or "").strip()
     if not question:
         return ("Ask me something — for example \"what does Islam say "
                 "about patience\", \"hadith about intentions\", or "
                 "\"dua for anxiety\".")
+    memory = _ask_memory(user_id)
     intent = ask_mod.classify(question)
-    if intent == "bait":
-        return ask_mod.compose(question, intent, None, {})
-    memory = ask_mod.resolve_followup(question, ASK_MEMORY.get(user_id))
-    key, entry = ask_mod.pack_entry(question)
-    if entry is None and memory is not None:
-        key, entry = ask_mod.pack_entry(memory.get("question", ""))
-    topic = ask_mod.extract_topic(question, entry)
-    if memory is not None and not entry:
-        topic = memory["topic"]
-    evidence = {"ayahs": [], "hadith": [], "duas": []}
-    state = load_quran()
-    tid = state.get("translation_id", 20)
-    # Quran: topic ayahs first, then word search.
-    try:
-        payload = await fetch_islamic(
-            "/topics/search", {"q": topic}, cache_hours=24 * 7)
-        topics = islamic_mod.parse_topic_search(payload) if payload else []
-        if topics:
-            payload = await fetch_islamic(
-                f"/topics/{topics[0]['slug']}", {"per_page": 3},
-                cache_hours=24 * 7)
-            found = islamic_mod.parse_topic(payload) if payload else None
-            for ayah in (found or {}).get("ayahs", [])[:3]:
-                verse_payload = await fetch_quran(
-                    f"/verses/by_key/{ayah['key']}",
-                    {"translations": tid, "fields": "text_uthmani"},
-                    cache_hours=24 * 30)
-                verse = logic.parse_quran_verse(verse_payload, tid) \
-                    if verse_payload else None
-                evidence["ayahs"].append({
-                    "key": ayah["key"],
-                    "arabic": (verse or {}).get("arabic") or ayah["arabic"],
-                    "translation": (verse or {}).get("translation", ""),
-                })
-        if not evidence["ayahs"]:
-            payload = await fetch_quran(
-                "/search", {"q": topic, "size": 3}, cache_hours=24)
-            results, _total = logic.parse_quran_search(payload) \
-                if payload else ([], 0)
-            for item in results[:3]:
-                if item.get("translation"):
-                    evidence["ayahs"].append(item)
-    except Exception:
-        logger.exception("ask: quran retrieval failed")
-    # Hadith.
-    try:
-        payload = await fetch_islamic(
-            "/hadith/search", {"q": topic, "limit": 2}, cache_hours=24)
-        evidence["hadith"] = islamic_mod.parse_hadith_search(payload) \
-            if payload else []
-    except Exception:
-        logger.exception("ask: hadith retrieval failed")
-    # Duas when asked, or when the topic matches a category.
-    if intent == "dua":
-        try:
-            title, body = await dua_data(topic)
-            if title:
-                evidence["duas"].append(
-                    {"category": title, "translation": body})
-                if entry is None:
-                    entry = {"answer": "Here is a dua for that, from "
-                                       "Hisn al-Muslim:",
-                             "citations": []}
-        except Exception:
-            logger.exception("ask: dua retrieval failed")
-    ASK_MEMORY[user_id] = {"topic": topic, "intent": intent,
-                           "question": question}
-    return ask_mod.compose(question, intent, entry, evidence)
+    if intent == "comparison":
+        entries = ask_mod.pack_entries(question, limit=2)
+        if len(entries) >= 2:
+            parts = []
+            for key, entry in entries:
+                body, _topic, _key = await _ask_one(
+                    user_id, key, memory)
+                parts.append(f"**{key}**\n{body}")
+            _ask_remember(user_id, entries[0][0], intent, question,
+                          entries[0][0])
+            return "\n\n—\n\n".join(parts)[:3900]
+    parts = ask_mod.split_compound(question)
+    if len(parts) > 1:
+        answers, last_topic, last_key = [], "", None
+        for part in parts[:3]:
+            body, topic, key = await _ask_one(user_id, part, memory)
+            answers.append(body)
+            last_topic, last_key = topic or last_topic, key or last_key
+        _ask_remember(user_id, last_topic, intent, question, last_key)
+        return "\n\n—\n\n".join(answers)[:3900]
+    body, topic, key = await _ask_one(user_id, question, memory)
+    _ask_remember(user_id, topic, intent, question, key)
+    return body
+
 
 
 hadith_group = app_commands.Group(

@@ -1011,6 +1011,30 @@ code — only surah names and verse counts, as metadata.
 
 ## Changelog
 
+- **v10.7.0** — Keepsake's own Islam engine, flagship build, and
+  a replay button, and English-letter follow-along (transliteration
+  line plus the matching translation word underlined in sync
+  with the Arabic). No AI providers, no LLM, no keys: a 206-entry
+  curated cited knowledge pack (aqidah, Quran/hadith sciences,
+  fiqh of worship/family/finance/food/dress, seerah, prophets,
+  sahaba, history, akhlaq, dua, misconceptions/debate,
+  comparative religion, modern issues), each with a direct
+  detailed answer, live-verified citations, scholarly
+  differences where real, and deeper detail on request.
+  Understanding: Arabic-script questions, transliteration
+  variants, slang and misspellings normalised; compound
+  questions split and each part answered; comparisons answer
+  both sides; follow-ups ("source?", "more detail", "what
+  about…") persist across redeploys. Retrieval: multiple search
+  formulations across Quran topics/search (AlQuran.cloud
+  fallback), hadith across collections ranked sahih-first,
+  duas, and tafsir for the top ayah on deep questions —
+  relevance-filtered so loosely-related evidence never pollutes
+  an answer, and only retrieved text is ever quoted. Player:
+  **replay** button restarts the surah from ayah 1 mid-play,
+  while paused, and from the finished message (which keeps
+  replay enabled). Eval: 300+ scripted questions in
+  tests/test_ask_eval.py.
 - **v10.6.0** — hadith, duas, topics, ask. `/hadith random`,
   `/hadith search <words>`, `/hadith get <collection> <number>`
   (17 collections, grading shown, source labelled); daily hadith

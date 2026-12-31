@@ -284,11 +284,12 @@ class TestPlayerSession(unittest.IsolatedAsyncioTestCase):
         first = text.messages[0].kwargs["embed"]
         self.assertEqual(first.title, "now reciting — 67:1")
         self.assertIn("__بسم__", first.description)
-        self.assertIn("test translation", first.description)
+        self.assertIn("__bismi__ Allahi ar-rahmani", first.description)
+        self.assertIn("__In the name__ of Allah", first.description)
         self.assertIn("ayah 1 of 2", first.description)
         self.assertIn("volume 90%", first.description)
         labels = [b.label for b in text.messages[0].kwargs["view"].children]
-        self.assertEqual(labels, ["pause", "next", "stop",
+        self.assertEqual(labels, ["pause", "next", "replay", "stop",
                                   "volume −", "volume +"])
         session = bot.voice_sessions[123]
         vc = session["voice_client"]
@@ -368,6 +369,100 @@ class TestPlayerSession(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session["current"], "67:2")
         bot.voice_stop(123)
         await asyncio.sleep(0.05)
+
+
+    async def test_replay_mid_play_paused_and_finished(self):
+        guild, member, text = self._setup()
+        await bot.voice_recite(guild, member, text, "67", 1, 2,
+                               {"reciter_id": 13})
+        session = bot.voice_sessions[123]
+        vc = session["voice_client"]
+        # Advance to ayah 2, then replay mid-play.
+        vc.playing = False
+        vc.played[-1][1](None)
+        await asyncio.sleep(0.05)
+        self.assertEqual(session["current"], "67:2")
+        await bot._player_button(FakeInteraction(), "replay")
+        self.assertEqual(session["current"], "67:1")
+        self.assertEqual(session["position"], 1)
+        self.assertFalse(session["ended"])
+        # Pause, then replay while paused.
+        await bot._player_button(FakeInteraction(), "pause")
+        self.assertTrue(session["paused"])
+        await bot._player_button(FakeInteraction(), "replay")
+        self.assertFalse(session["paused"])
+        self.assertEqual(session["current"], "67:1")
+        # Play to the end: finished message keeps replay enabled.
+        for _ in range(2):
+            vc.playing = False
+            vc.played[-1][1](None)
+            await asyncio.sleep(0.05)
+        self.assertTrue(session["ended"])
+        final_view = text.messages[0].edits[-1]["view"]
+        states = {b.label: b.disabled for b in final_view.children}
+        self.assertFalse(states["replay"])
+        self.assertTrue(states["pause"])
+        self.assertTrue(states["stop"])
+        # Replay from finished restarts ayah 1, same message.
+        await bot._player_button(FakeInteraction(), "replay")
+        self.assertFalse(session["ended"])
+        self.assertEqual(session["current"], "67:1")
+        self.assertEqual(len(text.messages), 1)
+        bot.voice_stop(123)
+        await asyncio.sleep(0.05)
+
+    async def test_replay_auth_and_no_session(self):
+        interaction = FakeInteraction()
+        await bot._player_button(interaction, "replay")
+        self.assertTrue(interaction.responses or interaction.deferred)
+
+
+class TestEnglishUnderline(unittest.TestCase):
+    def test_transliteration_sync(self):
+        words = ["bismi", "Allahi", "ar-rahmani"]
+        self.assertEqual(logic.render_underlined_words(words, 1),
+                         "bismi __Allahi__ ar-rahmani")
+        self.assertEqual(logic.render_underlined_words([], 0), "")
+        self.assertEqual(logic.render_underlined_words(words, None),
+                         "bismi Allahi ar-rahmani")
+
+    def test_translation_gloss_mapping(self):
+        translation = "In the name of Allah, the Most Merciful"
+        glosses = ["In the name", "of Allah", "the Most Merciful"]
+        self.assertEqual(
+            logic.render_underlined_translation(
+                translation, glosses, 1, total_words=3),
+            "In the name __of Allah__, the Most Merciful")
+        self.assertIn("__the Most Merciful__",
+                      logic.render_underlined_translation(
+                          translation, glosses, 2, total_words=3))
+
+    def test_translation_proportional_fallback(self):
+        out = logic.render_underlined_translation(
+            "one two three four five six", [], 2, total_words=3)
+        self.assertIn("__", out)
+        self.assertEqual(out.replace("__", ""),
+                         "one two three four five six")
+        # Missing everything: unchanged, no crash.
+        self.assertEqual(
+            logic.render_underlined_translation("", [], 0), "")
+        self.assertEqual(
+            logic.render_underlined_translation("text", [], None),
+            "text")
+
+    def test_player_body_three_lines_within_limit(self):
+        body = logic.format_player_body(
+            arabic="__بسم__ الله الرحمن",
+            transliteration="__bismi__ Allahi ar-rahmani",
+            translation="__In the name__ of Allah the Most Merciful",
+            translation_name="Saheeh International",
+            label="Al-Mulk 67:1–67:30", position=1, total=30,
+            reciter="Yasser Al-Dosari", volume=100, paused=False)
+        lines = body.split("\n\n")
+        self.assertIn("__بسم__", lines[0])
+        self.assertIn("__bismi__", lines[1])
+        self.assertIn("__In the name__", lines[2])
+        self.assertLessEqual(len(body), 4096)
 
 
 class _FakeSource(discord.AudioSource):
