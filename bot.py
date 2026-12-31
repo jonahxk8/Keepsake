@@ -6265,6 +6265,20 @@ QURAN_NOT_ANSWERING = "Quran.com did not answer. Try again in a bit."
 QURAN_PAGE_SIZE = 5
 
 
+def _apply_reciter_audio(verse, reciter_id):
+    """Point a verse's audio at the chosen reciter. Quran.com
+    reciters already have their URL from the API; Yasser
+    Al-Dosari (13) is built directly from everyayah.com."""
+    if not verse:
+        return verse
+    url = logic.reciter_audio_url(
+        reciter_id, verse.get("surah"),
+        str(verse.get("key") or "").split(":")[-1])
+    if url:
+        verse["audio_url"] = url
+    return verse
+
+
 def _quran_verse_body(verse: dict, state: dict) -> str:
     """Arabic, transliteration, translation, then where it sits and
     links to listen and read more. One verse, one embed."""
@@ -6280,7 +6294,12 @@ def _quran_verse_body(verse: dict, state: dict) -> str:
     body += "\n\ntranslation: " + " · ".join(meta) + " · source: Quran.com"
     links = []
     if verse.get("audio_url"):
-        links.append(f"[Listen]({verse['audio_url']})")
+        rid = state.get("reciter_id", 1)
+        name = logic.QURAN_RECITERS.get(rid, "")
+        label = f"Listen — {name}" if name else "Listen"
+        links.append(f"[{label}]({verse['audio_url']})")
+        if rid in logic.EVERYAYAH_RECITERS:
+            links.append(f"audio: {logic.reciter_source(rid)}")
     links.append(f"[Quran.com]({logic.quran_verse_url(verse['key'])})")
     links.append(f"Tafsir: /quran tafsir {verse['key']}")
     body += "\n" + " · ".join(links)
@@ -6297,7 +6316,7 @@ async def quran_verse_data(reference: str, state: dict) -> tuple[str | None, str
         f"/verses/by_key/{key}",
         {
             "translations": f"{tid},{logic.QURAN_TRANSLITERATION_ID}",
-            "audio": state.get("reciter_id", 1),
+            "audio": logic.quran_api_audio_id(state.get("reciter_id", 1)),
             "fields": "text_uthmani",
         },
         cache_hours=24 * 30,
@@ -6305,6 +6324,7 @@ async def quran_verse_data(reference: str, state: dict) -> tuple[str | None, str
     verse = logic.parse_quran_verse(payload, tid) if payload else None
     if verse is None:
         return None, QURAN_NOT_ANSWERING
+    _apply_reciter_audio(verse, state.get("reciter_id", 1))
     chapter = logic.quran_chapter_by_number(verse["surah"])
     title = f"{chapter['name_simple']} {verse['key']}" if chapter else verse["key"]
     return title, _quran_verse_body(verse, state)
@@ -6430,13 +6450,14 @@ async def quran_random_data(state: dict) -> tuple[str | None, str]:
         "/verses/random",
         {
             "translations": f"{tid},{logic.QURAN_TRANSLITERATION_ID}",
-            "audio": state.get("reciter_id", 1),
+            "audio": logic.quran_api_audio_id(state.get("reciter_id", 1)),
             "fields": "text_uthmani",
         },
     )
     verse = logic.parse_quran_verse(payload, tid) if payload else None
     if verse is None:
         return None, QURAN_NOT_ANSWERING
+    _apply_reciter_audio(verse, state.get("reciter_id", 1))
     return f"Random ayah — {verse['key']}", _quran_verse_body(verse, state)
 
 
@@ -6445,10 +6466,11 @@ async def quran_random_verse(state: dict):
     payload = await fetch_quran(
         "/verses/random",
         {"translations": f"{tid},{logic.QURAN_TRANSLITERATION_ID}",
-         "audio": state.get("reciter_id", 1), "fields": "text_uthmani"})
+         "audio": logic.quran_api_audio_id(state.get("reciter_id", 1)), "fields": "text_uthmani"})
     verse = logic.parse_quran_verse(payload, tid) if payload else None
     if verse is None:
         return None, QURAN_NOT_ANSWERING, None
+    _apply_reciter_audio(verse, state.get("reciter_id", 1))
     chapter = logic.quran_chapter_by_number(verse["surah"])
     title = f"{chapter['name_simple']} {verse['key']}" if chapter else verse["key"]
     return title, _quran_verse_body(verse, state), verse
@@ -6463,11 +6485,12 @@ async def quran_daily_verse(state: dict):
     payload = await fetch_quran(
         f"/verses/by_key/{key}",
         {"translations": f"{tid},{logic.QURAN_TRANSLITERATION_ID}",
-         "audio": state.get("reciter_id", 1), "fields": "text_uthmani"},
+         "audio": logic.quran_api_audio_id(state.get("reciter_id", 1)), "fields": "text_uthmani"},
         cache_hours=24 * 30)
     verse = logic.parse_quran_verse(payload, tid) if payload else None
     if verse is None:
         return None, QURAN_NOT_ANSWERING, None
+    _apply_reciter_audio(verse, state.get("reciter_id", 1))
     chapter = logic.quran_chapter_by_number(verse["surah"])
     title = f"{chapter['name_simple']} {verse['key']}" if chapter else verse["key"]
     return title, _quran_verse_body(verse, state), verse
@@ -6489,17 +6512,20 @@ async def quran_audio_data(reference: str, reciter_value, state: dict) -> tuple[
         f"/verses/by_key/{key}",
         {
             "translations": f"{tid},{logic.QURAN_TRANSLITERATION_ID}",
-            "audio": rid,
+            "audio": logic.quran_api_audio_id(rid),
             "fields": "text_uthmani",
         },
         cache_hours=24 * 30,
     )
     verse = logic.parse_quran_verse(payload, tid) if payload else None
+    if verse is not None:
+        _apply_reciter_audio(verse, rid)
     if verse is None or not verse.get("audio_url"):
         return None, QURAN_NOT_ANSWERING
     name = logic.QURAN_RECITERS.get(rid, "Reciter")
     body = logic.format_quran_verse(verse)
     body += f"\n\n[Listen — {name}]({verse['audio_url']})"
+    body += f"\naudio: {logic.reciter_source(rid)}"
     body += f"\n[Quran.com]({logic.quran_verse_url(key)})"
     return f"Listen — {key}", body
 
@@ -6701,6 +6727,15 @@ async def fetch_quran_recitation(surah_text, from_ayah, to_ayah, reciter_id) -> 
     refs, error = logic.quran_recite_range(surah_text, from_ayah, to_ayah)
     if error is not None:
         return [], error
+    if reciter_id in logic.EVERYAYAH_RECITERS:
+        # Yasser Al-Dosari: build everyayah URLs directly.
+        queue = []
+        for ref in refs:
+            surah, ayah = ref.split(":")
+            url = logic.reciter_audio_url(reciter_id, surah, ayah)
+            if url:
+                queue.append((ref, url))
+        return (queue, None) if queue else ([], QURAN_NOT_ANSWERING)
     chapter = logic.quran_chapter_by_name(surah_text)
     payload = await fetch_quran(
         f"/verses/by_chapter/{chapter['id']}",
@@ -9070,12 +9105,13 @@ async def daily_quran_post(guild, state: dict, day_key: str) -> bool:
     payload = await fetch_quran(
         f"/verses/by_key/{key}",
         {"translations": f"{tid},{logic.QURAN_TRANSLITERATION_ID}",
-         "audio": quran_state.get("reciter_id", 1),
+         "audio": logic.quran_api_audio_id(quran_state.get("reciter_id", 1)),
          "fields": "text_uthmani"},
         cache_hours=24 * 30)
     verse = logic.parse_quran_verse(payload, tid) if payload else None
     if verse is None or not verse.get("arabic"):
         return False  # honest failure: retry later, never invent
+    _apply_reciter_audio(verse, quran_state.get("reciter_id", 1))
     if not v103_mod.claim_once(state, "quran", day_key, now_iso()):
         return True
     v103_mod.remember_ayah(state, verse["key"])

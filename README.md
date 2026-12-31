@@ -326,7 +326,7 @@ Arabic names, verse counts, revelation place and meaning; all
 6236 ayahs in Uthmani text; transliteration; translations
 (Saheeh International, Yusuf Ali, Pickthall, Abdel Haleem,
 T. Usmani, Al-Hilali & Khan); tafsir (Ibn Kathir Abridged,
-Ma'arif al-Qur'an); audio from 12 reciters; word-by-word
+Ma'arif al-Qur'an); audio from 13 reciters (incl. Yasser Al-Dosari via everyayah.com); word-by-word
 translation and transliteration; juz, hizb, ruku, manzil and
 Mushaf page numbers for every ayah; and search across the whole
 Quran.
@@ -1001,6 +1001,11 @@ code — only surah names and verse counts, as metadata.
 
 ## Changelog
 
+- **v10.4.1** — Yasser Al-Dosari added as a reciter
+  (`/quran reciter dosari`). He is not on Quran.com, so his
+  verse audio comes from everyayah.com; works for VC recitation,
+  the daily ayah voice memo, and `/quran audio`. Default reciter
+  unchanged.
 - **v10.4.0** — voice overhaul: `davey` added (Discord's DAVE
   voice encryption — without it `/quran join` failed), ffmpeg
   found via `FFMPEG_PATH`/PATH, plain voice errors (detail in

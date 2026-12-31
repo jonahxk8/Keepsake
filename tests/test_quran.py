@@ -486,6 +486,31 @@ class TestLookups(unittest.TestCase):
         self.assertEqual(logic.quran_reciter_id("AbdulBaset"), 1)
         self.assertIsNone(logic.quran_reciter_id("nobody"))
         self.assertIsNone(logic.quran_reciter_id(99))
+        # Yasser Al-Dosari, however it is spelled.
+        for name in ("dosari", "dossari", "dussary", "yasser",
+                     "Yasser Al-Dosari", "Yasser Al Dossari", 13, "13"):
+            self.assertEqual(logic.quran_reciter_id(name), 13, name)
+        self.assertEqual(logic.QURAN_RECITERS[13], "Yasser Al-Dosari")
+
+    def test_everyayah_audio_url(self):
+        self.assertEqual(
+            logic.reciter_audio_url(13, 1, 1),
+            "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/001001.mp3")
+        self.assertEqual(
+            logic.reciter_audio_url(13, 36, 83),
+            "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/036083.mp3")
+        self.assertEqual(
+            logic.reciter_audio_url(13, 114, 6),
+            "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/114006.mp3")
+        # Quran.com reciters have no direct URL; bad input is None.
+        self.assertIsNone(logic.reciter_audio_url(7, 36, 1))
+        self.assertIsNone(logic.reciter_audio_url(13, 0, 1))
+        self.assertIsNone(logic.reciter_audio_url(13, "x", 1))
+        self.assertEqual(logic.reciter_source(13), "everyayah.com")
+        self.assertEqual(logic.reciter_source(7), "Quran.com")
+        # Quran.com never receives audio=13.
+        self.assertEqual(logic.quran_api_audio_id(13), 1)
+        self.assertEqual(logic.quran_api_audio_id(7), 7)
 
     def test_tafsir_id(self):
         self.assertEqual(logic.quran_tafsir_id(169), 169)

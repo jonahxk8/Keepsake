@@ -277,6 +277,18 @@ class TestFetchRecitation(unittest.IsolatedAsyncioTestCase):
         args, _kwargs = fake_fetch.call_args
         self.assertEqual(args[1]["audio"], 7)
 
+    async def test_fetch_dosari_builds_everyayah_queue(self):
+        # Reciter 13 never hits Quran.com for audio.
+        fake_fetch = mock.AsyncMock(side_effect=AssertionError("no API call"))
+        with mock.patch.object(bot, "fetch_quran", new=fake_fetch):
+            queue, error = await bot.fetch_quran_recitation("36", 1, 3, 13)
+        self.assertIsNone(error)
+        self.assertEqual(queue, [
+            ("36:1", "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/036001.mp3"),
+            ("36:2", "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/036002.mp3"),
+            ("36:3", "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/036003.mp3"),
+        ])
+
     async def test_fetch_bad_range_is_an_error(self):
         queue, error = await bot.fetch_quran_recitation("Nope", None, None, 1)
         self.assertEqual(queue, [])

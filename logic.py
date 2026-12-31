@@ -1976,7 +1976,9 @@ QURAN_TAFSIRS = {
     168: ("Ma'arif al-Qur'an", "en-tafsir-maarif-ul-quran"),
 }
 
-# Reciters from /resources/recitations, by API id.
+# Reciters 1-12 are Quran.com /resources/recitations, by API id.
+# 13 (Yasser Al-Dosari) is not on Quran.com; his verse audio comes
+# from everyayah.com instead (see reciter_audio_url).
 QURAN_RECITERS = {
     1: "AbdulBaset AbdulSamad (Mujawwad)",
     2: "AbdulBaset AbdulSamad (Murattal)",
@@ -1990,7 +1992,44 @@ QURAN_RECITERS = {
     10: "Sa'ud ash-Shuraym",
     11: "Mohamed al-Tablawi",
     12: "Mahmoud Khalil Al-Husary (Muallim)",
+    13: "Yasser Al-Dosari",
 }
+
+# Reciters whose audio is not served by Quran.com:
+# {reciter id: (everyayah.com folder, plain source name)}.
+EVERYAYAH_RECITERS = {
+    13: ("Yasser_Ad-Dussary_128kbps", "everyayah.com"),
+}
+
+
+def reciter_audio_url(reciter_id, surah, ayah) -> str | None:
+    """Direct verse-audio URL for a non-Quran.com reciter, else
+    None (Quran.com reciters get their URL from the API).
+    everyayah files are SSSAAA.mp3, zero-padded."""
+    entry = EVERYAYAH_RECITERS.get(reciter_id)
+    if entry is None:
+        return None
+    try:
+        surah, ayah = int(surah), int(ayah)
+    except (TypeError, ValueError):
+        return None
+    if not (1 <= surah <= 114 and ayah >= 1):
+        return None
+    return (f"https://everyayah.com/data/{entry[0]}/"
+            f"{surah:03d}{ayah:03d}.mp3")
+
+
+def reciter_source(reciter_id) -> str:
+    """Plain name of where a reciter's audio comes from."""
+    entry = EVERYAYAH_RECITERS.get(reciter_id)
+    return entry[1] if entry else "Quran.com"
+
+
+def quran_api_audio_id(reciter_id) -> int:
+    """The audio= id to send Quran.com. Non-Quran.com reciters
+    send a placeholder; their audio URL is replaced afterwards."""
+    return reciter_id if reciter_id in QURAN_RECITERS \
+        and reciter_id not in EVERYAYAH_RECITERS else 1
 
 # (id, name_simple, name_arabic, verses_count, revelation_place,
 #  translated_name) — the /chapters list from Quran.com.
@@ -2551,6 +2590,11 @@ def quran_reciter_id(value) -> int | None:
     if isinstance(value, int):
         return value if value in QURAN_RECITERS else None
     text = str(value or "").strip().lower()
+    squashed = text.replace(" ", "").replace("-", "").replace("'", "")
+    if squashed in ("dosari", "dossari", "dussary", "aldosari",
+                    "aldossari", "addussary", "yasser", "yasseral",
+                    "yasseraldosari", "yasseraldossari"):
+        return 13
     for rid, name in QURAN_RECITERS.items():
         if text == str(rid) or text in name.lower():
             return rid
