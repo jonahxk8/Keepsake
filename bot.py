@@ -1548,6 +1548,18 @@ async def adhan_loop() -> None:
     await adhan_check_once()
 
 
+def _davey_status() -> str:
+    """'yes' when davey imports (Discord's DAVE voice encryption
+    needs it — without it channel.connect() raises RuntimeError),
+    or 'no (<why>)' for the server log."""
+    try:
+        import davey  # noqa: F401
+        return "yes"
+    except Exception as exc:
+        reason = " ".join(str(exc).split())
+        return f"no ({reason[:120]})" if reason else "no"
+
+
 def _nacl_status() -> str:
     """'yes' when PyNaCl imports, or 'no (<why>)' — the why is
     the real import error, so Railway logs say exactly what is
@@ -1561,17 +1573,20 @@ def _nacl_status() -> str:
 
 
 def log_voice_readiness() -> None:
-    """Print one startup line: ffmpeg / opus / nacl. This is how
+    """Print one startup line: ffmpeg / opus / nacl / davey. This is how
     we confirm from Railway logs whether PyNaCl is actually
     installed on the host — the live ,quran join failure only
     showed the exception class in Discord. Never raises: a
     logging failure must not break startup."""
     try:
-        ffmpeg = "yes" if shutil.which("ffmpeg") else "no"
+        ffmpeg_path = ffmpeg_executable()
+        ffmpeg = ffmpeg_path or "no"
         voice_ensure_opus()
         opus = "yes" if discord.opus.is_loaded() else "no"
         nacl = _nacl_status()
-        print(f"Voice ready: ffmpeg={ffmpeg} opus={opus} nacl={nacl}")
+        davey = _davey_status()
+        print(f"Voice ready: ffmpeg={ffmpeg} opus={opus} "
+              f"nacl={nacl} davey={davey}")
     except Exception:
         pass
 
@@ -5441,8 +5456,9 @@ async def reading_prefix(ctx: commands.Context, *args: str):
         if completed is not None:
             try:
                 await ctx.channel.send(embed=keepsake_embed("reading", logic.format_reading_entry(completed)))
-            except discord.DiscordException:
+            except Exception:
                 pass
+        _schedule_voice_idle_leave(guild_id, VOICE_IDLE_LEAVE_SECONDS)
         return
     if sub == "start":
         if ctx.guild is None:
@@ -6604,21 +6620,40 @@ async def quran_daily_data(state: dict) -> tuple[str | None, str]:
 # Quran.com API (one request for the whole surah, audio for every
 # ayah in it) — never embedded, never invented.
 #
-# What it needs on the host: ffmpeg (for the audio) and libopus
-# (for encoding it to Discord). On Railway both come from the
+# What it needs on the host: ffmpeg (audio), libopus (encoding),
+# PyNaCl and davey (Discord voice encryption, incl. DAVE). On Railway both come from the
 # image: nixpacks.toml adds ffmpeg, and libopus is found the same
 # way discord.py finds it locally. If either is missing the bot
 # says so plainly instead of crashing — voice_ffmpeg_ready and
 # voice_ensure_opus are the checks, and every voice command
 # answers with a plain error when they fail.
 #
-# One recitation at a time, no queue: starting a new one stops
-# the old one. When the last ayah finishes, the bot says so in
-# the channel and stays connected until /quran leave. Each
+# One recitation at a time: starting a new one stops the old
+# one; ayahs queue in order. When the last ayah finishes the
+# bot says so and leaves after a few idle minutes; it also
+# leaves shortly after being left alone in voice. Each
 # recitation gets a generation id, so an after-callback from an
 # old recitation can never start playing over a new one.
 
 voice_sessions: dict[int, dict] = {}
+_voice_locks: dict[int, asyncio.Lock] = {}
+_voice_idle_tasks: dict[int, asyncio.Task] = {}
+VOICE_EMPTY_LEAVE_SECONDS = 60
+VOICE_IDLE_LEAVE_SECONDS = 300
+
+
+def ffmpeg_executable() -> str | None:
+    """FFMPEG_PATH override first, then PATH."""
+    override = (os.environ.get("FFMPEG_PATH") or "").strip()
+    if override and os.path.isfile(override) and os.access(override, os.X_OK):
+        return override
+    return shutil.which("ffmpeg")
+
+
+def voice_ready() -> bool:
+    """All voice pieces present: ffmpeg, opus, PyNaCl, davey."""
+    return bool(ffmpeg_executable()) and voice_ensure_opus() is None \
+        and _nacl_status() == "yes" and _davey_status() == "yes"
 
 
 def make_ffmpeg_source(url: str) -> discord.FFmpegPCMAudio:
@@ -6627,6 +6662,7 @@ def make_ffmpeg_source(url: str) -> discord.FFmpegPCMAudio:
     ffmpeg."""
     return discord.FFmpegPCMAudio(
         url,
+        executable=ffmpeg_executable() or "ffmpeg",
         before_options="-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
         options="-vn",
     )
@@ -6634,7 +6670,7 @@ def make_ffmpeg_source(url: str) -> discord.FFmpegPCMAudio:
 
 def voice_ffmpeg_ready() -> bool:
     """True when an ffmpeg binary is on this host."""
-    return shutil.which("ffmpeg") is not None
+    return ffmpeg_executable() is not None
 
 
 def voice_ensure_opus() -> str | None:
@@ -6649,15 +6685,11 @@ def voice_ensure_opus() -> str | None:
     try:
         discord.opus.load_opus(lib if lib else "opus")
     except Exception:
-        return (
-            "Voice is not ready on this host — the opus library "
-            "could not be loaded. It needs ffmpeg and libopus installed."
-        )
+        logger.exception("Voice: opus library failed to load")
+        return "voice isn't ready right now — try again in a bit."
     if not discord.opus.is_loaded():
-        return (
-            "Voice is not ready on this host — the opus library "
-            "could not be loaded. It needs ffmpeg and libopus installed."
-        )
+        logger.error("Voice: opus library did not load")
+        return "voice isn't ready right now — try again in a bit."
     return None
 
 
@@ -6690,21 +6722,6 @@ async def fetch_quran_recitation(surah_text, from_ayah, to_ayah, reciter_id) -> 
     return queue, None
 
 
-def voice_error_detail(exc: Exception) -> str:
-    """'RuntimeError: PyNaCl library is not installed.' — the
-    exception class plus its message, so the user sees the
-    reason in Discord instead of only the class. Class only
-    when the message is empty. Capped at ~120 chars and kept to
-    one line, so a weird traceback line cannot flood the
-    channel."""
-    message = str(exc).replace("\n", " ").replace("\r", " ").strip()
-    if not message:
-        return type(exc).__name__
-    if len(message) > 120:
-        message = message[:117] + "..."
-    return f"{type(exc).__name__}: {message}"
-
-
 async def voice_join(member, guild) -> tuple[object | None, str | None]:
     """Join the voice channel a member is in. Returns
     (voice_client, None), or (None, plain error). Checks the
@@ -6715,40 +6732,40 @@ async def voice_join(member, guild) -> tuple[object | None, str | None]:
     channel = voice_state.channel if voice_state else None
     if channel is None:
         return None, "Join a voice channel first, then run this."
-    if not voice_ffmpeg_ready():
-        return None, "Voice is not ready on this host — ffmpeg is missing."
-    opus_error = voice_ensure_opus()
-    if opus_error is not None:
-        return None, opus_error
+    if not voice_ready():
+        logger.error("Voice join refused: deps not ready "
+                     "(ffmpeg=%s opus=%s nacl=%s davey=%s)",
+                     ffmpeg_executable(), discord.opus.is_loaded(),
+                     _nacl_status(), _davey_status())
+        return None, "voice isn't ready right now — try again in a bit."
     me = guild.me
     perms = channel.permissions_for(me) if me is not None else None
     if perms is not None and not logic.voice_permissions_ok(perms.connect, perms.speak):
-        return None, "I need Connect and Speak in that voice channel. Re-invite me with those permissions."
+        missing = [name for name, ok in
+                   (("Connect", perms.connect), ("Speak", perms.speak)) if not ok]
+        return None, (f"i need {' and '.join(missing)} in that voice "
+                      "channel — check my permissions there.")
     existing = guild.voice_client
     if existing is not None and existing.is_connected():
         if existing.channel == channel:
             return existing, None
         try:
             await existing.move_to(channel)
-        except Exception as exc:
-            return None, f"I could not move to that voice channel ({voice_error_detail(exc)})."
+        except Exception:
+            logger.exception("Voice: move_to failed")
+            return None, "i couldn't move to that voice channel — try again."
         return existing, None
     try:
         return await channel.connect(), None
-    except Exception as exc:
-        # channel.connect() can fail with things that are NOT
-        # discord.DiscordException — e.g. asyncio.TimeoutError on
-        # the voice handshake, or RuntimeError("PyNaCl library
-        # is not installed."). Catching only DiscordException let
-        # those escape to the generic error handler, which is how
-        # ,quran join answered "Something went wrong." with no
-        # reason at all. Say plainly what happened instead — the
-        # class AND its message, so the cause is visible in
-        # Discord without digging through Railway logs.
-        return None, f"I could not join that voice channel ({voice_error_detail(exc)}). Check I have Connect and Speak there."
+    except Exception:
+        # Detail goes to the server log only — Discord gets a
+        # plain message, never a raw exception.
+        logger.exception("Voice: channel.connect failed")
+        return None, ("i couldn't join that voice channel — check i have "
+                      "Connect and Speak there, then try again.")
 
 
-def _voice_after(guild_id: int, generation: str) -> None:
+def _voice_after(guild_id: int, generation: str, error=None) -> None:
     """Called by discord.py (from the voice thread) when one ayah
     finishes — schedule the next one on the bot loop. Ignored
     when the recitation was stopped or replaced since this ayah
@@ -6756,6 +6773,8 @@ def _voice_after(guild_id: int, generation: str) -> None:
     session = voice_sessions.get(guild_id)
     if session is None or session.get("stopped") or session.get("gen") != generation:
         return
+    if error is not None:
+        logger.error("Voice: playback error in guild %s: %r", guild_id, error)
     loop = session.get("loop")
     if loop is None or loop.is_closed():
         return
@@ -6773,8 +6792,15 @@ async def _voice_play_next(guild_id: int) -> None:
     vc = session.get("voice_client")
     if vc is None or not vc.is_connected():
         voice_sessions.pop(guild_id, None)
+        channel = session.get("text_channel")
+        if channel is not None and not session.get("stopped"):
+            try:
+                await channel.send(embed=message_embed(
+                    "voice dropped — run /quran recite again when you're ready."))
+            except Exception:
+                pass
         return
-    if vc.is_playing():
+    if vc.is_playing() or (hasattr(vc, "is_paused") and vc.is_paused()):
         return
     queue = session.get("queue") or []
     if not queue:
@@ -6791,12 +6817,13 @@ async def _voice_play_next(guild_id: int) -> None:
                 else:
                     await channel.send(
                         embed=keepsake_embed(
-                            "Finished reciting",
-                            f"That was {session.get('label', 'the recitation')}.",
+                            "finished",
+                            f"that was {session.get('label', 'the recitation')}.",
                         )
                     )
-            except discord.DiscordException:
+            except Exception:
                 pass
+        _schedule_voice_idle_leave(guild_id, VOICE_IDLE_LEAVE_SECONDS)
         return
     key, url = queue.pop(0)
     session["current"] = key
@@ -6810,7 +6837,7 @@ async def _voice_play_next(guild_id: int) -> None:
         return
     generation = session.get("gen", "")
     try:
-        vc.play(source, after=lambda _error: _voice_after(guild_id, generation))
+        vc.play(source, after=lambda error: _voice_after(guild_id, generation, error))
     except Exception:
         # Playing itself failed (bad source, client gone) — skip
         # that ayah and try the next one, same as a bad source.
@@ -6830,7 +6857,8 @@ def voice_stop(guild_id: int) -> bool:
     session["queue"] = []
     session["current"] = None
     vc = session.get("voice_client")
-    if vc is not None and vc.is_playing():
+    if vc is not None and (vc.is_playing()
+                           or (hasattr(vc, "is_paused") and vc.is_paused())):
         try:
             vc.stop()
         except Exception:
@@ -6840,11 +6868,83 @@ def voice_stop(guild_id: int) -> bool:
     return True
 
 
-async def voice_leave(guild_id: int) -> bool:
+def voice_pause(guild_id: int) -> bool:
+    session = voice_sessions.get(guild_id)
+    vc = session.get("voice_client") if session else None
+    if vc is None or not vc.is_playing():
+        return False
+    vc.pause()
+    return True
+
+
+def voice_resume(guild_id: int) -> bool:
+    session = voice_sessions.get(guild_id)
+    vc = session.get("voice_client") if session else None
+    if vc is None or not (hasattr(vc, "is_paused") and vc.is_paused()):
+        return False
+    vc.resume()
+    return True
+
+
+def voice_now(guild_id: int) -> tuple[str, str] | None:
+    session = voice_sessions.get(guild_id)
+    if not session or not session.get("current"):
+        return None
+    left = len(session.get("queue") or [])
+    return (f"now reciting — {session['current']}",
+            f"{session.get('label', '')} · {session.get('reciter', '')}"
+            + (f" · {left} ayahs left" if left else ""))
+
+
+def _schedule_voice_idle_leave(guild_id: int, delay: float) -> None:
+    """Leave after `delay` unless something plays / someone is
+    listening again by then. One timer per guild."""
+    old = _voice_idle_tasks.pop(guild_id, None)
+    if old is not None and not old.done():
+        old.cancel()
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    async def _wait():
+        try:
+            await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            return
+        session = voice_sessions.get(guild_id)
+        vc = session.get("voice_client") if session else None
+        channel = getattr(vc, "channel", None) if vc else None
+        humans = [m for m in getattr(channel, "members", [])
+                  if not getattr(m, "bot", False)]
+        if delay >= VOICE_IDLE_LEAVE_SECONDS and vc is not None and (
+                vc.is_playing()
+                or (hasattr(vc, "is_paused") and vc.is_paused())):
+            return
+        if humans and delay >= VOICE_IDLE_LEAVE_SECONDS:
+            _schedule_voice_idle_leave(guild_id, VOICE_IDLE_LEAVE_SECONDS)
+            return
+        if humans and delay < VOICE_IDLE_LEAVE_SECONDS:
+            return  # someone came back
+        await voice_leave(guild_id)
+
+    _voice_idle_tasks[guild_id] = loop.create_task(_wait())
+
+
+def _cancel_voice_idle_leave(guild_id: int) -> None:
+    task = _voice_idle_tasks.pop(guild_id, None)
+    if task is not None and not task.done():
+        task.cancel()
+
+
+async def voice_leave(guild_id: int, guild=None) -> bool:
     """Leave the voice channel. Returns False when the bot was
     not in one."""
+    _cancel_voice_idle_leave(guild_id)
     session = voice_sessions.pop(guild_id, None)
     vc = session.get("voice_client") if session else None
+    if vc is None and guild is not None:
+        vc = getattr(guild, "voice_client", None)
     if vc is None:
         return False
     try:
@@ -6859,7 +6959,18 @@ async def voice_leave(guild_id: int) -> bool:
 async def voice_recite(guild, member, text_channel, surah_text, from_ayah, to_ayah, state) -> tuple[str | None, str]:
     """Join (if needed) and start reciting a range. Returns
     (title, body), or (None, plain error) when it cannot start.
-    Starting a new recitation stops any old one."""
+    Starting a new recitation stops any old one. One start at a
+    time per guild — a second tap while the first is loading
+    gets a plain wait message instead of double-play."""
+    lock = _voice_locks.setdefault(guild.id, asyncio.Lock())
+    if lock.locked():
+        return None, "one moment — already starting a recitation."
+    async with lock:
+        return await _voice_recite_locked(
+            guild, member, text_channel, surah_text, from_ayah, to_ayah, state)
+
+
+async def _voice_recite_locked(guild, member, text_channel, surah_text, from_ayah, to_ayah, state) -> tuple[str | None, str]:
     queue, error = await fetch_quran_recitation(
         surah_text, from_ayah, to_ayah, state.get("reciter_id", 1)
     )
@@ -6896,13 +7007,15 @@ async def voice_recite(guild, member, text_channel, surah_text, from_ayah, to_ay
         "stopped": False,
         "played": False,
         "skipped": 0,
+        "reciter": logic.QURAN_RECITERS.get(state.get("reciter_id", 1), ""),
     }
+    _cancel_voice_idle_leave(guild.id)
     reciter = logic.QURAN_RECITERS.get(state.get("reciter_id", 1), "Reciter")
     await _voice_play_next(guild.id)
     return (
-        f"Reciting — {label}",
-        f"{len(queue)} ayahs, recited by {reciter}.\n\n"
-        "Stop it with /quran stop, leave with /quran leave.",
+        f"now reciting — {queue[0][0]}",
+        f"{label} · {len(queue)} ayahs · {reciter}\n\n"
+        "/quran pause (again to resume) · /quran stop · /quran leave",
     )
 
 
@@ -7223,10 +7336,11 @@ async def quran_join_slash(interaction: discord.Interaction):
     if error is not None:
         await interaction.response.send_message(embed=message_embed(error), ephemeral=True)
         return
+    _cancel_voice_idle_leave(interaction.guild.id)
     await interaction.response.send_message(
         embed=keepsake_embed(
-            "Joined voice",
-            f"I joined {vc.channel.mention}. Recite with /quran recite 36.",
+            "joined",
+            f"in {vc.channel.mention}. /quran recite 36 when you're ready.",
         ),
     )
 
@@ -7273,11 +7387,11 @@ async def quran_stop_slash(interaction: discord.Interaction):
         return
     if voice_stop(interaction.guild.id):
         await interaction.response.send_message(
-            embed=message_embed("Recitation stopped.")
+            embed=message_embed("stopped.")
         )
     else:
         await interaction.response.send_message(
-            embed=message_embed("Nothing is reciting right now."), ephemeral=True
+            embed=message_embed("nothing is reciting right now."), ephemeral=True
         )
 
 
@@ -7288,17 +7402,57 @@ async def quran_leave_slash(interaction: discord.Interaction):
             embed=message_embed("Run this inside your server."), ephemeral=True
         )
         return
-    if await voice_leave(interaction.guild.id):
+    if await voice_leave(interaction.guild.id, interaction.guild):
         await interaction.response.send_message(
-            embed=message_embed("Left the voice channel.")
+            embed=message_embed("left voice.")
         )
     else:
         await interaction.response.send_message(
-            embed=message_embed("I am not in a voice channel."), ephemeral=True
+            embed=message_embed("i'm not in a voice channel."), ephemeral=True
         )
 
 
+@quran_group.command(name="pause", description="Pause or resume the recitation")
+async def quran_pause_slash(interaction: discord.Interaction):
+    # One slot (Discord caps a group at 25 commands): pause
+    # toggles. Prefix keeps ,quran pause and ,quran resume.
+    if interaction.guild is not None and voice_pause(interaction.guild.id):
+        await interaction.response.send_message(embed=message_embed("paused."))
+    elif interaction.guild is not None and voice_resume(interaction.guild.id):
+        await interaction.response.send_message(embed=message_embed("resumed."))
+    else:
+        await interaction.response.send_message(
+            embed=message_embed("nothing is reciting right now."), ephemeral=True)
+
+
+@quran_group.command(name="now", description="What is reciting right now")
+async def quran_now_slash(interaction: discord.Interaction):
+    now = voice_now(interaction.guild.id) if interaction.guild else None
+    if now is None:
+        await interaction.response.send_message(
+            embed=message_embed("nothing is reciting right now."), ephemeral=True)
+        return
+    await interaction.response.send_message(embed=keepsake_embed(now[0], now[1]))
+
+
 bot.tree.add_command(quran_group)
+
+
+@bot.event
+async def on_voice_state_update(member, before, after):
+    """Auto-leave when the bot is left alone in voice; cancel
+    that timer when someone joins it again."""
+    guild = getattr(member, "guild", None)
+    if guild is None:
+        return
+    vc = getattr(guild, "voice_client", None)
+    if vc is None or not vc.is_connected() or vc.channel is None:
+        return
+    humans = [m for m in vc.channel.members if not m.bot]
+    if humans:
+        _cancel_voice_idle_leave(guild.id)
+    else:
+        _schedule_voice_idle_leave(guild.id, VOICE_EMPTY_LEAVE_SECONDS)
 
 
 @bot.command(name="quran")
@@ -7312,7 +7466,7 @@ async def quran_prefix(ctx: commands.Context, *args: str):
             ",quran tafsir 2:152, ,quran words 2:152, ,quran info 36, "
             ",quran daily, ,quran bookmark 2:152, ,quran bookmarks, "
             ",quran plan, ,quran translations, ,quran join, "
-            ",quran recite 36, ,quran stop, or ,quran leave."
+            ",quran recite 36, ,quran pause, ,quran resume, ,quran now, ,quran stop, or ,quran leave."
         ))
         return
     sub = args[0].lower()
@@ -7384,9 +7538,10 @@ async def quran_prefix(ctx: commands.Context, *args: str):
         if error is not None:
             await ctx.send(embed=message_embed(error))
             return
+        _cancel_voice_idle_leave(ctx.guild.id)
         await ctx.send(embed=keepsake_embed(
-            "Joined voice",
-            f"I joined {vc.channel.mention}. Recite with {ctx.prefix}quran recite 36.",
+            "joined",
+            f"in {vc.channel.mention}. {ctx.prefix}quran recite 36 when you're ready.",
         ))
     elif sub == "recite" and rest:
         if ctx.guild is None:
@@ -7397,22 +7552,38 @@ async def quran_prefix(ctx: commands.Context, *args: str):
         await _send(await voice_recite(
             ctx.guild, ctx.author, ctx.channel, rest[0], from_ayah, to_ayah, state
         ))
+    elif sub == "pause":
+        if ctx.guild is not None and voice_pause(ctx.guild.id):
+            await ctx.send(embed=message_embed("paused."))
+        else:
+            await ctx.send(embed=message_embed("nothing is reciting right now."))
+    elif sub == "resume":
+        if ctx.guild is not None and voice_resume(ctx.guild.id):
+            await ctx.send(embed=message_embed("resumed."))
+        else:
+            await ctx.send(embed=message_embed("nothing is paused right now."))
+    elif sub == "now":
+        now = voice_now(ctx.guild.id) if ctx.guild else None
+        if now is None:
+            await ctx.send(embed=message_embed("nothing is reciting right now."))
+        else:
+            await ctx.send(embed=keepsake_embed(now[0], now[1]))
     elif sub == "stop":
         if ctx.guild is None:
             await ctx.send(embed=message_embed("Run this inside your server."))
             return
         if voice_stop(ctx.guild.id):
-            await ctx.send(embed=message_embed("Recitation stopped."))
+            await ctx.send(embed=message_embed("stopped."))
         else:
-            await ctx.send(embed=message_embed("Nothing is reciting right now."))
+            await ctx.send(embed=message_embed("nothing is reciting right now."))
     elif sub == "leave":
         if ctx.guild is None:
             await ctx.send(embed=message_embed("Run this inside your server."))
             return
-        if await voice_leave(ctx.guild.id):
-            await ctx.send(embed=message_embed("Left the voice channel."))
+        if await voice_leave(ctx.guild.id, ctx.guild):
+            await ctx.send(embed=message_embed("left voice."))
         else:
-            await ctx.send(embed=message_embed("I am not in a voice channel."))
+            await ctx.send(embed=message_embed("i'm not in a voice channel."))
     elif sub == "bookmark" and rest:
         status, _entry = logic.add_quran_bookmark(
             state, rest[0], " ".join(rest[1:]), ctx.author.id, ctx.author.display_name, now_iso()
@@ -7479,7 +7650,7 @@ async def quran_prefix(ctx: commands.Context, *args: str):
             ",quran tafsir 2:152, ,quran words 2:152, ,quran info 36, "
             ",quran daily, ,quran bookmark 2:152, ,quran bookmarks, "
             ",quran plan, ,quran translations, ,quran join, "
-            ",quran recite 36, ,quran stop, or ,quran leave."
+            ",quran recite 36, ,quran pause, ,quran resume, ,quran now, ,quran stop, or ,quran leave."
         ))
 
 
@@ -8505,9 +8676,7 @@ async def remind_prefix(ctx: commands.Context, *args: str):
 
 def health_text(guild=None) -> str:
     backups = backup_mod.list_backups(DATA_DIR)
-    voice = {"ffmpeg": "yes" if shutil.which("ffmpeg") else "no",
-             "opus": "yes" if discord.opus.is_loaded() else "no",
-             "nacl": _nacl_status()}
+    voice = {"status": "ready" if voice_ready() else "not ready"}
     tasks_status = {
         "adhan": adhan_loop.is_running(),
         "backup": backup_loop.is_running(),

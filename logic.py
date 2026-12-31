@@ -3157,6 +3157,8 @@ HELP_CATEGORIES = [
             ("quran plan", "Quran in a Month: one juz a day for 30 days"),
             ("quran join", "join the voice channel you are in"),
             ("quran recite", "recite a surah in voice, ayah by ayah"),
+            ("quran pause", "pause the recitation, again to resume"),
+            ("quran now", "what is reciting right now"),
             ("quran stop", "stop the recitation, stay in the channel"),
             ("quran leave", "leave the voice channel"),
         ],

@@ -58,6 +58,13 @@ class TestNixpacksToml(unittest.TestCase):
         joined = "\n".join(install.get("cmds", []))
         self.assertIn("PyNaCl", joined)
 
+    def test_install_phase_installs_davey_explicitly(self):
+        # Discord DAVE voice encryption: without davey,
+        # /quran join fails at connect time.
+        install = self.phases.get("install", {})
+        joined = "\n".join(install.get("cmds", []))
+        self.assertIn("davey", joined)
+
     def test_install_phase_uses_a_venv_and_puts_it_on_path(self):
         # The provider default creates /opt/venv and adds its
         # bin to PATH so the runtime `python` is the venv one.

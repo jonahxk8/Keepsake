@@ -142,7 +142,7 @@ class TestHelpCategories(unittest.TestCase):
         covered = logic.help_all_slash_commands()
         self.assertEqual(len(covered), len(set(covered)), "a command is listed twice")
         self.assertEqual(set(covered), slash_command_names())
-        self.assertEqual(len(covered), 117)
+        self.assertEqual(len(covered), 119)
 
     def test_ten_per_page_and_big_categories_split(self):
         # No page holds more than 10 commands; big categories

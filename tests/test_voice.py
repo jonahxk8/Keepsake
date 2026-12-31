@@ -78,6 +78,7 @@ class FakeVoiceClient:
         self.channel = channel
         self.connected = True
         self.playing = False
+        self.paused = False
         self.played = []  # [(source, after)]
         self.stopped = 0
         self.disconnected = False
@@ -92,6 +93,17 @@ class FakeVoiceClient:
     def is_playing(self):
         return self.playing
 
+    def is_paused(self):
+        return self.paused
+
+    def pause(self):
+        self.paused = True
+        self.playing = False
+
+    def resume(self):
+        self.paused = False
+        self.playing = True
+
     def play(self, source, after=None):
         self.playing = True
         self.played.append((source, after))
@@ -100,6 +112,7 @@ class FakeVoiceClient:
         if self.stop_error is not None:
             raise self.stop_error
         self.playing = False
+        self.paused = False
         self.stopped += 1
 
     async def disconnect(self):
@@ -237,7 +250,8 @@ class TestHostChecks(unittest.TestCase):
             with mock.patch("discord.opus.load_opus", side_effect=Exception("no lib")):
                 error = bot.voice_ensure_opus()
         self.assertIsNotNone(error)
-        self.assertIn("opus", error)
+        self.assertIn("voice isn't ready", error)
+        self.assertNotIn("opus", error)
 
     def test_make_ffmpeg_source_builds_a_source(self):
         source = bot.make_ffmpeg_source("nope.mp3")
@@ -302,22 +316,25 @@ class TestVoiceJoin(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_ffmpeg(self):
         channel = FakeVoiceChannel()
-        with mock.patch.object(bot, "voice_ffmpeg_ready", return_value=False):
+        with mock.patch.object(bot, "voice_ready", return_value=False):
             vc, error = await bot.voice_join(self._member(channel), self._guild())
         self.assertIsNone(vc)
-        self.assertIn("ffmpeg", error)
+        self.assertIn("voice isn't ready", error)
+        self.assertNotIn("ffmpeg", error)
 
     async def test_missing_speak_permission(self):
         channel = FakeVoiceChannel(perms=SimpleNamespace(connect=True, speak=False))
         vc, error = await bot.voice_join(self._member(channel), self._guild())
         self.assertIsNone(vc)
-        self.assertIn("Connect and Speak", error)
+        self.assertIn("Speak", error)
+        self.assertNotIn("Connect and", error)
 
     async def test_missing_connect_permission(self):
         channel = FakeVoiceChannel(perms=SimpleNamespace(connect=False, speak=True))
         vc, error = await bot.voice_join(self._member(channel), self._guild())
         self.assertIsNone(vc)
-        self.assertIn("Connect and Speak", error)
+        self.assertIn("Connect", error)
+        self.assertNotIn("and Speak", error)
 
     async def test_join_success(self):
         channel = FakeVoiceChannel()
@@ -353,15 +370,16 @@ class TestVoiceJoin(unittest.IsolatedAsyncioTestCase):
         channel = FakeVoiceChannel(connect_error=asyncio.TimeoutError())
         vc, error = await bot.voice_join(self._member(channel), self._guild())
         self.assertIsNone(vc)
-        self.assertIn("could not join", error)
-        self.assertIn("TimeoutError", error)
+        self.assertIn("couldn't join", error)
+        self.assertNotIn("TimeoutError", error)
 
     async def test_connect_generic_error_is_a_plain_error(self):
         channel = FakeVoiceChannel(connect_error=RuntimeError("boom"))
         vc, error = await bot.voice_join(self._member(channel), self._guild())
         self.assertIsNone(vc)
-        self.assertIn("could not join", error)
-        self.assertIn("RuntimeError", error)
+        self.assertIn("couldn't join", error)
+        self.assertNotIn("RuntimeError", error)
+        self.assertNotIn("boom", error)
 
     async def test_move_failure_is_a_plain_error(self):
         old_channel = FakeVoiceChannel("old")
@@ -370,8 +388,8 @@ class TestVoiceJoin(unittest.IsolatedAsyncioTestCase):
         existing.move_error = asyncio.TimeoutError()
         vc, error = await bot.voice_join(self._member(new_channel), self._guild(existing))
         self.assertIsNone(vc)
-        self.assertIn("could not move", error)
-        self.assertIn("TimeoutError", error)
+        self.assertIn("couldn't move", error)
+        self.assertNotIn("TimeoutError", error)
 
     async def test_connect_runtime_error_includes_its_message(self):
         # The live v9 failure: ,quran join answered only
@@ -381,14 +399,16 @@ class TestVoiceJoin(unittest.IsolatedAsyncioTestCase):
         channel = FakeVoiceChannel(connect_error=RuntimeError("PyNaCl library is not installed."))
         vc, error = await bot.voice_join(self._member(channel), self._guild())
         self.assertIsNone(vc)
-        self.assertIn("could not join", error)
-        self.assertIn("RuntimeError: PyNaCl library is not installed.", error)
+        self.assertIn("couldn't join", error)
+        self.assertNotIn("RuntimeError", error)
+        self.assertNotIn("PyNaCl", error)
 
     async def test_connect_empty_message_is_class_only(self):
         channel = FakeVoiceChannel(connect_error=RuntimeError())
         vc, error = await bot.voice_join(self._member(channel), self._guild())
         self.assertIsNone(vc)
-        self.assertIn("could not join that voice channel (RuntimeError).", error)
+        self.assertIn("couldn't join", error)
+        self.assertNotIn("RuntimeError", error)
 
     async def test_move_error_includes_its_message(self):
         old_channel = FakeVoiceChannel("old")
@@ -397,38 +417,15 @@ class TestVoiceJoin(unittest.IsolatedAsyncioTestCase):
         existing.move_error = RuntimeError("already connecting")
         vc, error = await bot.voice_join(self._member(new_channel), self._guild(existing))
         self.assertIsNone(vc)
-        self.assertIn("could not move", error)
-        self.assertIn("RuntimeError: already connecting", error)
+        self.assertIn("couldn't move", error)
+        self.assertNotIn("RuntimeError", error)
 
     async def test_long_error_message_is_capped(self):
         channel = FakeVoiceChannel(connect_error=RuntimeError("x" * 200))
         vc, error = await bot.voice_join(self._member(channel), self._guild())
         self.assertIsNone(vc)
-        self.assertIn("could not join", error)
-        self.assertNotIn("x" * 121, error)
-        self.assertIn("...", error)
-
-
-class TestVoiceErrorDetail(unittest.TestCase):
-    def test_class_and_message(self):
-        self.assertEqual(
-            bot.voice_error_detail(RuntimeError("PyNaCl library is not installed.")),
-            "RuntimeError: PyNaCl library is not installed.",
-        )
-
-    def test_empty_message_is_class_only(self):
-        self.assertEqual(bot.voice_error_detail(RuntimeError()), "RuntimeError")
-
-    def test_long_message_is_capped_at_about_120_chars(self):
-        detail = bot.voice_error_detail(RuntimeError("y" * 200))
-        self.assertTrue(detail.startswith("RuntimeError: "))
-        self.assertLessEqual(len(detail), len("RuntimeError: ") + 120)
-        self.assertTrue(detail.endswith("..."))
-
-    def test_newlines_are_flattened(self):
-        detail = bot.voice_error_detail(RuntimeError("first\nsecond"))
-        self.assertNotIn("\n", detail)
-        self.assertIn("first second", detail)
+        self.assertIn("couldn't join", error)
+        self.assertNotIn("xxx", error)
 
 
 class TestVoiceReadinessLog(unittest.TestCase):
@@ -461,7 +458,7 @@ class TestVoiceReadinessLog(unittest.TestCase):
                 self._block_nacl_import():
             printed = self._run_log()
         self.assertIn(
-            "Voice ready: ffmpeg=no opus=no nacl=no (No module named 'nacl')",
+            "Voice ready: ffmpeg=no opus=no nacl=no (No module named 'nacl') davey=yes",
             printed,
         )
 
@@ -472,7 +469,7 @@ class TestVoiceReadinessLog(unittest.TestCase):
                 mock.patch.object(bot, "voice_ensure_opus", return_value=None), \
                 mock.patch.object(bot.discord.opus, "is_loaded", return_value=True):
             printed = self._run_log()
-        self.assertIn("Voice ready: ffmpeg=yes opus=yes nacl=yes", printed)
+        self.assertIn("Voice ready: ffmpeg=/usr/bin/ffmpeg opus=yes nacl=yes davey=yes", printed)
 
     def test_a_failing_check_never_breaks_startup(self):
         # Even if a check itself throws, the log function swallows
@@ -559,7 +556,7 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         # Queue drained: finished message in the text channel.
         self.assertEqual(session["current"], None)
         self.assertEqual(len(text.sent), 1)
-        self.assertEqual(text.sent[0]["embed"].title, "Finished reciting")
+        self.assertEqual(text.sent[0]["embed"].title, "finished")
 
     async def test_recite_range_uses_from_and_to(self):
         channel, guild, member, text = self._setup(keys=("36:2", "36:3"))
@@ -616,7 +613,7 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(title)
         self.assertEqual(len(text.sent), 1)
         self.assertIn("could not play", text.sent[0]["embed"].description)
-        self.assertNotEqual(text.sent[0]["embed"].title, "Finished reciting")
+        self.assertNotEqual(text.sent[0]["embed"].title, "finished")
 
     async def test_one_bad_ayah_is_skipped(self):
         # Only the first ayah's audio fails: it is skipped and
@@ -639,7 +636,7 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(vc.played[1][0].url, "https://verses.quran.com/AbdulBaset/Murattal/mp3/036003.mp3")
         await self._advance(vc)
         self.assertEqual(len(text.sent), 1)
-        self.assertEqual(text.sent[0]["embed"].title, "Finished reciting")
+        self.assertEqual(text.sent[0]["embed"].title, "finished")
 
     async def test_stop_on_a_broken_client_does_not_crash(self):
         channel, guild, member, text = self._setup()
@@ -688,6 +685,61 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertEqual(len(vc.played), 2)
 
+    async def test_pause_resume_now(self):
+        channel, guild, member, text = self._setup()
+        await bot.voice_recite(guild, member, text, "36", 1, 3, {"reciter_id": 1})
+        now = bot.voice_now(123)
+        self.assertIn("36:1", now[0])
+        self.assertTrue(bot.voice_pause(123))
+        self.assertFalse(bot.voice_pause(123))
+        self.assertTrue(bot.voice_resume(123))
+        self.assertFalse(bot.voice_resume(123))
+
+    async def test_leave_without_session_uses_guild_client(self):
+        channel = FakeVoiceChannel()
+        vc = FakeVoiceClient(channel)
+        guild = SimpleNamespace(id=123, me=SimpleNamespace(id=999), voice_client=vc)
+        self.assertTrue(await bot.voice_leave(123, guild))
+        self.assertTrue(vc.disconnected)
+
+    async def test_empty_channel_auto_leave(self):
+        channel, guild, member, text = self._setup()
+        await bot.voice_recite(guild, member, text, "36", 1, 3, {"reciter_id": 1})
+        vc = bot.voice_sessions[123]["voice_client"]
+        guild.voice_client = vc
+        channel.members = [SimpleNamespace(bot=True)]
+        vc.channel = channel
+        with mock.patch.object(bot, "VOICE_EMPTY_LEAVE_SECONDS", 0.01):
+            await bot.on_voice_state_update(
+                SimpleNamespace(guild=guild, bot=False), None, None)
+            await asyncio.sleep(0.05)
+        self.assertTrue(vc.disconnected)
+        self.assertNotIn(123, bot.voice_sessions)
+
+    async def test_concurrent_recite_rejected(self):
+        channel, guild, member, text = self._setup()
+        lock = bot._voice_locks.setdefault(123, asyncio.Lock())
+        await lock.acquire()
+        try:
+            title, body = await bot.voice_recite(
+                guild, member, text, "36", 1, 3, {"reciter_id": 1})
+        finally:
+            lock.release()
+        self.assertIsNone(title)
+        self.assertIn("already starting", body)
+
+    def test_requirements_has_davey(self):
+        req = open(os.path.join(os.path.dirname(__file__), "..",
+                                "requirements.txt")).read()
+        self.assertIn("davey==", req)
+        import davey  # noqa: F401
+
+    def test_health_voice_plain(self):
+        text = bot.health_text(None)
+        self.assertIn("Voice: ready", text)
+        for tech in ("davey", "nacl", "opus", "ffmpeg"):
+            self.assertNotIn(tech, text.lower().split("voice:")[1].split("\n")[0])
+
     async def test_voice_commands_are_registered(self):
         names = {
             sub.name
@@ -699,6 +751,8 @@ class TestVoiceRecite(unittest.IsolatedAsyncioTestCase):
         self.assertIn("recite", names)
         self.assertIn("stop", names)
         self.assertIn("leave", names)
+        self.assertIn("pause", names)
+        self.assertIn("now", names)
 
 
 if __name__ == "__main__":

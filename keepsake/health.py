@@ -30,7 +30,7 @@ def health_lines(*, version: str, discord_ok: bool, guild_count: int,
         "Background tasks: " + (", ".join(
             f"{name}={'running' if running else 'stopped'}"
             for name, running in tasks.items()) or "none"),
-        "Voice: " + ", ".join(f"{k}={v}" for k, v in voice.items()),
+        "Voice: " + str(voice.get("status", "unknown")),
         f"Backups: {backup_count} saved" + (f", latest {last_backup}" if last_backup else ""),
     ]
     for name, status in (api_status or {}).items():

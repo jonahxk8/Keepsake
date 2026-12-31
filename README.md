@@ -287,9 +287,11 @@ does not answer, the bot says so plainly and never invents text.
 - `/quran reciters` — the reciters the bot can use
 - `/quran join` — the bot joins the voice channel you are in
 - `/quran recite <surah> [from ayah] [to ayah]` — recite a surah (or part of it) in your voice channel, ayah by ayah, with the reciter you set above
+- `/quran pause` — pause, run it again to resume (prefix: `,quran pause` / `,quran resume`)
+- `/quran now` — what is reciting right now
 - `/quran stop` — stop the recitation, stay in the voice channel
 - `/quran leave` — leave the voice channel
-- Prefix: `,quran join`, `,quran recite 36`, `,quran stop`, `,quran leave`
+- Prefix: `,quran join`, `,quran recite 36`, `,quran pause`, `,quran resume`, `,quran now`, `,quran stop`, `,quran leave`
 - `/quran bookmark 2:152 [note]` — save a verse to return to
 - `/quran bookmarks` — your saved verses
 - `/quran unbookmark 2:152` — remove a saved verse
@@ -379,14 +381,17 @@ where it is back from the message itself.
 from Quran.com, ayah by ayah, in order, with the reciter set
 by `/quran reciter`. One recitation at a time — starting a new
 one stops the old one. `/quran stop` stops the recitation and
-stays in the channel; `/quran leave` leaves. When the last ayah
-finishes, the bot says so in the channel. If it does not have
+stays in the channel; `/quran leave` leaves; `/quran pause` (again to resume) and `/quran now` do
+what they say. When the
+last ayah finishes, the bot says so in the channel and leaves
+after a few idle minutes; it also leaves shortly after being
+left alone in voice. If it does not have
 Connect and Speak in the voice channel, it says so plainly
 instead of crashing.
 
-Voice needs three things on the host: **PyNaCl** (in
-`requirements.txt`), an **ffmpeg** binary and the **opus**
-library. On Railway both come from `nixpacks.toml`, which adds
+Voice needs **PyNaCl** and **davey** (Discord's DAVE voice
+encryption; both in `requirements.txt`), an **ffmpeg** binary
+and the **opus** library. On Railway both come from `nixpacks.toml`, which adds
 ffmpeg and libopus to the image — nothing else to set up, but
 the first live voice test is the real check that it works (see
 below). The bot also needs the **Voice States** intent on, and
@@ -933,6 +938,9 @@ keepsake/
 | `/quran reciters` / `,quran reciters` | The reciters the bot can use |
 | `/quran join` / `,quran join` | Join the voice channel you are in |
 | `/quran recite <surah> [from] [to]` / `,quran recite <surah> [from] [to]` | Recite a surah in your voice channel, ayah by ayah |
+| `/quran pause` / `,quran pause` | Pause the recitation (slash: run again to resume) |
+| `,quran resume` | Resume the recitation |
+| `/quran now` / `,quran now` | What is reciting right now |
 | `/quran stop` / `,quran stop` | Stop the recitation, stay in the voice channel |
 | `/quran leave` / `,quran leave` | Leave the voice channel |
 | `/quran bookmark 2:152 [note]` / `,quran bookmark 2:152 [note]` | Save a verse to return to |
@@ -993,6 +1001,13 @@ code — only surah names and verse counts, as metadata.
 
 ## Changelog
 
+- **v10.4.0** — voice overhaul: `davey` added (Discord's DAVE
+  voice encryption — without it `/quran join` failed), ffmpeg
+  found via `FFMPEG_PATH`/PATH, plain voice errors (detail in
+  server logs only), `/quran pause` (toggle) + `/quran now`, auto-leave when
+  left alone in voice or after the recitation ends, one-start
+  guard against double-play, startup log + `/health` voice
+  readiness.
 - **v10.3.0** — locked to the two people (seeded by hash, owner
   can change/reset with `/lock`; no raw ids in this public repo);
   plain channel names with in-place renames (#notes, #home,
