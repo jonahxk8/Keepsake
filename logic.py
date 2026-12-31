@@ -3170,7 +3170,7 @@ HELP_CATEGORIES = [
         "entries": [
             ("setup", "create the memory channels"),
             ("onboard", "guided tour of Keepsake"),
-            ("health", "check the bot, database and backups"),
+            ("health", "check Keepsake is working"),
             ("forget", "delete one person's saved entries (owner only)"),
             ("help", "this help, category by category"),
         ],

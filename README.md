@@ -515,7 +515,7 @@ message link — a dead link is never presented as working.
 First-boot log lines to expect:
 
 ```
-Keepsake v10.2.1 starting (env=production, auth=..., db=sqlite, data=/data)
+Keepsake v10.2.2 starting (env=production, auth=..., db=sqlite, data=/data)
 Migration memories: imported (N records, 0 invalid) original JSON untouched
 Voice ready: ffmpeg=yes opus=yes nacl=yes
 Synced N slash commands
@@ -921,6 +921,8 @@ code — only surah names and verse counts, as metadata.
 
 
 ## Changelog
+
+- **v10.2.2** — bot messages no longer mention hosting, variables, or other technical setup; plain language only.
 
 - **v10.2.1** — removed the encryption-key feature at the
   owner's request: no key to configure, sealed letters/duas are

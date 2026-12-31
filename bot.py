@@ -1886,8 +1886,7 @@ async def setup_slash(interaction: discord.Interaction):
             "Try it: post a photo in #memories, then run /vault list.\n"
             "Invite the other person to this private server, then run /help. "
             "Keepsake is private: sealed letters and duas only open for the "
-            "people they are for. To lock Keepsake to just the two of you, "
-            "set KEEPSAKE_USER_IDS on Railway (optional).",
+            "people they are for.",
         ),
     )
 
@@ -2129,14 +2128,11 @@ async def backup_slash(interaction: discord.Interaction, action: str = "counts",
                        name: str | None = None, confirm: bool = False):
     if (action or "counts").strip().lower() != "counts":
         async def _send(embed=None, view=None, files=None):
-            # Unlike ctx.send, interaction sends reject view=None.
-            extra = {} if view is None else {"view": view}
             if interaction.response.is_done():
-                await interaction.followup.send(
-                    embed=embed, files=files or [], **extra)
+                await interaction.followup.send(embed=embed, view=view, files=files or [])
             else:
                 await interaction.response.send_message(
-                    embed=embed, files=files or [], ephemeral=True, **extra)
+                    embed=embed, view=view, files=files or [], ephemeral=True)
         await handle_backup_action(_send, interaction.user, interaction.guild,
                                    action, name, confirm)
         return
@@ -6818,8 +6814,7 @@ async def search_slash(interaction: discord.Interaction, query: str):
         return
     await interaction.response.defer()
     embed, view = await do_search(query[:200], interaction.user.id)
-    # followup.send rejects view=None (an empty result has no pager).
-    await interaction.followup.send(embed=embed, **({} if view is None else {"view": view}))
+    await interaction.followup.send(embed=embed, view=view)
 
 
 @bot.command(name="search")
@@ -6941,7 +6936,7 @@ async def tag_add_slash(interaction: discord.Interaction, message_link: str, tag
     clean = tag.strip().lower().lstrip("#")[:40]
     if not clean or not STORE.add_tag(record["dedupe_key"], clean, interaction.user.id):
         await interaction.response.send_message(
-            embed=message_embed("That tag is already on it, or the database is unavailable. Check ,health."),
+            embed=message_embed("That tag is already on it, or Keepsake could not save it. Try again in a moment."),
             ephemeral=True)
         return
     await interaction.response.send_message(
@@ -6992,7 +6987,7 @@ async def relate_slash(interaction: discord.Interaction, first_link: str,
     if not STORE.add_relationship(first["dedupe_key"], second["dedupe_key"],
                                   relation, interaction.user.id):
         await interaction.response.send_message(
-            embed=message_embed("Those are already linked, or the database is unavailable. Check /health."),
+            embed=message_embed("Those are already linked, or Keepsake could not save it. Try again in a moment."),
             ephemeral=True)
         return
     await interaction.response.send_message(
@@ -7133,8 +7128,7 @@ async def handle_backup_action(send, user, guild, action: str,
     if not is_sensitive_user(user.id, guild):
         await send(embed=message_embed(
             "Full backup, list and restore are owner-only. "
-            "Nothing was changed. The owner can run it, or set "
-            "KEEPSAKE_OWNER_IDS on Railway."))
+            "Nothing was changed."))
         return True
     if rate_limited(user.id, "backup"):
         await send(embed=message_embed("Slow down a little — try again in a few seconds. Nothing was changed."))
@@ -7149,10 +7143,9 @@ async def handle_backup_action(send, user, guild, action: str,
         await send(
             embed=keepsake_embed(
                 "Full backup saved",
-                f"{path.name} ({size_kb} KB) — every store plus the database, "
-                f"kept on the volume (newest {SETTINGS.backup_keep} kept)."
+                f"{path.name} ({size_kb} KB) — everything, saved."
                 + ("\nAttached here too — save it somewhere safe." if files
-                   else "\nToo large to attach; it is safe on the volume.")),
+                   else "\nToo large to attach here, but it is saved.")),
             files=files)
         return True
     if action == "list":
@@ -7198,11 +7191,9 @@ async def handle_backup_action(send, user, guild, action: str,
 
 def _onboard_lines(guild) -> tuple[str, str]:
     auth_line = (
-        f"Current auth mode: {SETTINGS.auth_mode}. "
-        + ("Only the listed people can use Keepsake."
-           if AUTH.configured else
-           "Anyone in this server can use Keepsake until the owner "
-           "sets KEEPSAKE_USER_IDS."))
+        "Only the two of you can use Keepsake."
+        if AUTH.configured else
+        "Keepsake is just for the two of you in this private server.")
     if guild is None:
         channel_line = "Run this inside your server to see channel status."
     else:
@@ -7497,7 +7488,7 @@ def health_text(guild=None) -> str:
     return text + "\n\n" + METRICS.text()
 
 
-@bot.tree.command(name="health", description="Check the bot, database and backups")
+@bot.tree.command(name="health", description="Check Keepsake is working")
 @app_commands.describe(export="Attach the latest metrics snapshot file (owner only)")
 async def health_slash(interaction: discord.Interaction, export: bool = False):
     if not is_sensitive_user(interaction.user.id, interaction.guild):
@@ -7579,7 +7570,7 @@ async def forget_slash(interaction: discord.Interaction, user_id: str, confirm: 
     total = sum(counts.values())
     await interaction.followup.send(
         embed=keepsake_embed("Deleted", f"Removed {total} entries for that person. "
-                             "A backup from before the deletion is on the volume."),
+                             "A backup from before the deletion was saved."),
         ephemeral=True)
 
 
@@ -7596,7 +7587,7 @@ async def forget_prefix(ctx: commands.Context, *args: str):
     counts = await asyncio.to_thread(delete_user_data, int(args[0]))
     await ctx.send(embed=keepsake_embed(
         "Deleted", f"Removed {sum(counts.values())} entries for that person. "
-        "A backup from before the deletion is on the volume."))
+        "A backup from before the deletion was saved."))
 
 
 # ---------------------------------------------------------------- background tasks

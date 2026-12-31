@@ -23,11 +23,9 @@ STEPS = [
      "Photos posted in #memories save themselves. #future-home and "
      "#pets have their own boards. If a channel is missing, the "
      "server owner can run /setup — it reuses what already exists."),
-    ("second", "Authorizing the second member",
-     "Invite the other person to this private server. To lock "
-     "Keepsake to exactly the two of you, the owner sets "
-     "KEEPSAKE_USER_IDS on Railway (both Discord user ids, comma "
-     "separated) and redeploys — no code change needed.\n\n"
+    ("second", "The other person",
+     "Invite the other person to this private server. Keepsake "
+     "is just for the two of you.\n\n"
      "{auth_line}"),
     ("photo", "Your first photo",
      "Post a photo in #memories with a caption, or run /vault add "
@@ -39,7 +37,7 @@ STEPS = [
      "letters (metadata only for anyone else), movies, pets, and "
      "more — and says why each result matched."),
     ("backup", "Backups",
-     "Keepsake backs itself up daily to the Railway volume. The "
+     "Keepsake backs itself up daily. The "
      "owner can run /backup full any time for a zip of everything, "
      "and /backup restore to bring one back (it asks first, and "
      "snapshots current data before replacing anything)."),
