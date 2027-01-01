@@ -10030,7 +10030,7 @@ async def recitation_file(verse: dict):
 
 # ---------------------------------------------------------------- islamic.app, sunnah, ask
 # Hadith / duas / topics from islamic.app (free, no key), optional
-# Sunnah.com lookup when SUNNAH_API_KEY is set in the environment
+# SunnahSource lookup when its key is set in the environment
 # (operator-only; never mentioned in Discord), AlQuran.cloud as
 # fallback when Quran.com does not answer, and the /ask engine.
 # Nothing here invents text: failures are said plainly.
@@ -10065,10 +10065,30 @@ async def fetch_islamic(path: str, params: dict | None = None,
     return payload
 
 
-def _fetch_sunnah_sync(collection: str, number: str, key: str):
-    url = f"{islamic_mod.SUNNAH_API_BASE}/hadiths/{collection}/{number}"
+def sunnahsource_api_key() -> str:
+    """SunnahSource key from env. SUNNAH_API_KEY kept as alias
+    (that is the name Jiah was told to set in Railway)."""
+    return (os.environ.get("SUNNAHSOURCE_API_KEY", "").strip()
+            or os.environ.get("SUNNAH_API_KEY", "").strip())
+
+
+def sunnahsource_base_url() -> str:
+    base = os.environ.get("SUNNAHSOURCE_BASE_URL", "").strip() \
+        or islamic_mod.SUNNAHSOURCE_API_BASE
+    return base if base.endswith("/") else base + "/"
+
+
+def _fetch_sunnahsource_sync(params: dict, key: str):
+    """One hadith.php call. Key in X-API-Key header only, never
+    in the URL (logs). Endpoint confirmed live: hadith.php
+    returns 401 JSON without/with a bad key; action names are
+    not in the public docs, so callers try the documented
+    .php?action= pattern variants and fall back cleanly."""
+    url = sunnahsource_base_url() + "hadith.php?" \
+        + urllib.parse.urlencode(params)
     request = urllib.request.Request(
-        url, headers={"X-API-Key": key, "Accept": "application/json"})
+        url, headers={"X-API-Key": key,
+                      "Accept": "application/json"})
     try:
         with urllib.request.urlopen(
                 request, timeout=SETTINGS.http_timeout) as response:
@@ -10077,18 +10097,70 @@ def _fetch_sunnah_sync(collection: str, number: str, key: str):
         return None
 
 
-async def fetch_sunnah_hadith(collection: str, number: str):
-    """Optional Sunnah.com lookup. No key in env = no call, and
-    islamic.app serves everything either way."""
-    key = os.environ.get("SUNNAH_API_KEY", "").strip()
+async def _sunnahsource_call(variants: list):
+    key = sunnahsource_api_key()
     if not key:
         return None
-    payload = await asyncio.to_thread(
-        _fetch_sunnah_sync, collection, number, key)
-    if payload is None:
-        METRICS.api_failure("sunnah.com")
+    for params in variants:
+        payload = await asyncio.to_thread(
+            _fetch_sunnahsource_sync, params, key)
+        if payload is not None:
+            return payload
+    METRICS.api_failure("sunnahsource.org")
+    return None
+
+
+async def fetch_sunnahsource_hadith(collection: str, number: str):
+    """Optional SunnahSource single-hadith lookup. No key in
+    env = no call; any failure = None and islamic.app serves."""
+    if not sunnahsource_api_key():
         return None
-    return islamic_mod.parse_sunnah_hadith(payload, collection, number)
+    base_params = {"collection": collection, "number": number,
+                   "hadith_number": number, "lang": "en"}
+    variants = [dict(base_params, action=action)
+                for action in ("hadith", "get", "single")]
+    variants.append(base_params)
+    for params in variants:
+        payload = await _sunnahsource_call([params])
+        parsed = islamic_mod.parse_sunnahsource_hadith(
+            payload, collection, number) if payload else None
+        if parsed:
+            return parsed
+    return None
+
+
+# Old name kept for existing callers/tests.
+async def fetch_sunnah_hadith(collection: str, number: str):
+    return await fetch_sunnahsource_hadith(collection, number)
+
+
+async def fetch_sunnahsource_search(words: str, limit: int = 3) -> list:
+    if not sunnahsource_api_key():
+        return []
+    base_params = {"q": words, "query": words, "keyword": words,
+                   "limit": limit, "lang": "en"}
+    for params in (dict(base_params, action="search"), base_params):
+        payload = await _sunnahsource_call([params])
+        results = islamic_mod.parse_sunnahsource_list(payload) \
+            if payload else []
+        if results:
+            return results[:limit]
+    return []
+
+
+async def fetch_sunnahsource_random(collection: str | None = None):
+    if not sunnahsource_api_key():
+        return None
+    params = {"action": "random", "lang": "en"}
+    if collection:
+        params["collection"] = collection
+    payload = await _sunnahsource_call([params])
+    parsed = islamic_mod.parse_sunnahsource_hadith(payload) \
+        if payload else None
+    if parsed and collection and parsed["collection"] \
+            and parsed["collection"] != collection:
+        return None
+    return parsed
 
 
 async def hadith_random_data(collection: str | None = None):
@@ -10098,6 +10170,9 @@ async def hadith_random_data(collection: str | None = None):
             return None, ("No collection by that name. Try bukhari, "
                           "muslim, tirmidhi, abudawud, nasai, ibnmajah, "
                           "malik, riyad, nawawi.")
+        sourced = await fetch_sunnahsource_random(slug)
+        if sourced:
+            return islamic_mod.format_hadith(sourced)
         payload = await fetch_islamic(
             "/hadith/search",
             {"q": "Allah", "collection": slug, "limit": 20},
@@ -10107,6 +10182,9 @@ async def hadith_random_data(collection: str | None = None):
         if not results:
             return None, ISLAMIC_NOT_ANSWERING
         return islamic_mod.format_hadith(random.choice(results))
+    sourced = await fetch_sunnahsource_random()
+    if sourced:
+        return islamic_mod.format_hadith(sourced)
     payload = await fetch_islamic("/hadith/random", cache_hours=0)
     hadith = islamic_mod.parse_hadith_payload(payload) if payload else None
     if hadith is None:
@@ -10118,11 +10196,13 @@ async def hadith_search_data(words: str):
     words = (words or "").strip()
     if not words:
         return None, "Tell me what to search for, e.g. patience."
-    payload = await fetch_islamic(
-        "/hadith/search", {"q": words, "limit": 3}, cache_hours=24)
-    if payload is None:
-        return None, ISLAMIC_NOT_ANSWERING
-    results = islamic_mod.parse_hadith_search(payload)
+    results = await fetch_sunnahsource_search(words, limit=3)
+    if not results:
+        payload = await fetch_islamic(
+            "/hadith/search", {"q": words, "limit": 3}, cache_hours=24)
+        if payload is None:
+            return None, ISLAMIC_NOT_ANSWERING
+        results = islamic_mod.parse_hadith_search(payload)
     if not results:
         return f"Hadith: {words}", "No hadith found for that. Try another word."
     parts = []

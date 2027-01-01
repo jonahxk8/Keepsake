@@ -1011,6 +1011,18 @@ code — only surah names and verse counts, as metadata.
 
 ## Changelog
 
+- **v10.7.2** — SunnahSource wiring: the operator hadith key
+  is for sunnahsource.org (base
+  `https://sunnahsource.org/islamicapis/api/v1/`), not
+  sunnah.com, so `/hadith get|search|random` and /ask cited
+  hadith now try `hadith.php` there first (key in the
+  `X-API-Key` header, never the URL; `SUNNAH_API_KEY` or
+  `SUNNAHSOURCE_API_KEY`, optional `SUNNAHSOURCE_BASE_URL`)
+  and fall back to islamic.app on any failure. Public docs
+  confirm the endpoint + auth + sample shape but not action
+  names, so the client tries the documented `.php?action=`
+  pattern variants and never fabricates on a miss.
+
 - **v10.7.1** — /ask live-failure fix: emotional/wellbeing
   domain (crying, overthinking/anxiety, sadness, grief,
   loneliness, stress, heartbreak, guilt, fear, low iman,
@@ -1073,10 +1085,11 @@ code — only surah names and verse counts, as metadata.
   legacy API stops answering (same output shape, logged
   server-side; Abdel Haleem/Usmani have no edition there, so
   Saheeh International stands in during a failover). Operator
-  note: hadith lookup can optionally use Sunnah.com directly —
-  request a free key at sunnah.com/developers and set
-  `SUNNAH_API_KEY`; everything works with no key via
-  islamic.app, and the key is never mentioned in Discord.
+  note: hadith lookup can optionally use SunnahSource
+  (sunnahsource.org, a different service from sunnah.com)
+  directly — set `SUNNAH_API_KEY` (or `SUNNAHSOURCE_API_KEY`)
+  in Railway; everything works with no key via islamic.app,
+  and the key is never mentioned in Discord.
 
 - **v10.5.0** — live recitation player: one message edited as
   it plays, current ayah in Arabic with the word being recited

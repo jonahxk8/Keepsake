@@ -1,5 +1,5 @@
 """Offline tests for v10.6: islamic.app hadith/duas/topics,
-AlQuran.cloud fallback shape, optional Sunnah.com parsing,
+AlQuran.cloud fallback shape, optional SunnahSource parsing,
 expanded reciters, daily post kinds, and the /ask engine
 (intent, citations, no-fabrication fallback, follow-ups,
 auth gate on #deen questions). All HTTP mocked."""
@@ -16,6 +16,7 @@ os.environ["DATA_DIR"] = _TMP
 os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ["KEEPSAKE_SEED_LOCK"] = "off"
 os.environ.pop("SUNNAH_API_KEY", None)
+os.environ.pop("SUNNAHSOURCE_API_KEY", None)
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -51,18 +52,105 @@ class HadithParseTest(unittest.TestCase):
         self.assertEqual(islamic_mod.collection_slug("riyad"), "riyadussalihin")
         self.assertIsNone(islamic_mod.collection_slug("nope"))
 
-    def test_sunnah_shape(self):
-        payload = {"bookNumber": "1", "hadithNumber": "1", "hadith": [
-            {"lang": "en", "body": "<p>Actions are by intentions.</p>",
-             "grades": [{"graded_by": "Al-Bukhari", "grade": "Sahih"}]},
-            {"lang": "ar", "body": "إِنَّمَا الأَعْمَالُ"}]}
-        hadith = islamic_mod.parse_sunnah_hadith(payload, "bukhari", "1")
-        self.assertEqual(hadith["source"], "sunnah.com")
+    def test_sunnahsource_shape(self):
+        # Documented sample shape from sunnahsource.org/apis/hadith/
+        payload = {"success": True, "data": {"items": [{
+            "id": 1, "collection": "Sahih Bukhari", "book": 1,
+            "hadith_number": 1,
+            "arabic": "إِنَّمَا الأَعْمَالُ بِالنِّيَّاتِ",
+            "narrator": "Umar ibn Al-Khattab (RA)",
+            "grading": "Sahih",
+            "translations": {
+                "en": "Actions are judged by intentions."}}]}}
+        hadith = islamic_mod.parse_sunnahsource_hadith(
+            payload, "bukhari", "1")
+        self.assertEqual(hadith["source"], "sunnahsource.org")
+        self.assertEqual(hadith["collection_name"], "Sahih al-Bukhari")
         self.assertIn("intentions", hadith["text"])
+        self.assertIn("Umar", hadith["text"])
+        self.assertEqual(hadith["grades"], ["Sahih"])
+        # Wrong number/collection never matches.
+        self.assertIsNone(islamic_mod.parse_sunnahsource_hadith(
+            payload, "bukhari", "2"))
+        self.assertIsNone(islamic_mod.parse_sunnahsource_hadith(
+            {"success": False, "error": "unauthorized"},
+            "bukhari", "1"))
+        self.assertIsNone(islamic_mod.parse_sunnahsource_hadith(
+            {"nonsense": True}, "bukhari", "1"))
 
     def test_no_key_no_sunnah_call(self):
-        result = asyncio.run(bot.fetch_sunnah_hadith("bukhari", "1"))
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SUNNAH_API_KEY", None)
+            os.environ.pop("SUNNAHSOURCE_API_KEY", None)
+            result = asyncio.run(bot.fetch_sunnah_hadith("bukhari", "1"))
         self.assertIsNone(result)
+
+    def test_env_alias_and_header_auth(self):
+        captured = {}
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                import json as _json
+                return _json.dumps({"success": True, "data": {
+                    "collection": "Sahih Bukhari", "book": 1,
+                    "hadith_number": 1, "arabic": "x",
+                    "translations": {"en": "Actions are by intentions."}}
+                }).encode()
+
+        def fake_urlopen(request, timeout=None):
+            captured["url"] = request.full_url
+            captured["key"] = request.get_header("X-api-key")
+            return FakeResponse()
+
+        # Alias name Jiah was told to set must work.
+        with mock.patch.dict(os.environ,
+                             {"SUNNAH_API_KEY": "test-key-123"}):
+            os.environ.pop("SUNNAHSOURCE_API_KEY", None)
+            with mock.patch.object(bot.urllib.request, "urlopen",
+                                   fake_urlopen):
+                hadith = asyncio.run(
+                    bot.fetch_sunnahsource_hadith("bukhari", "1"))
+        self.assertIsNotNone(hadith)
+        self.assertEqual(hadith["source"], "sunnahsource.org")
+        self.assertEqual(captured["key"], "test-key-123")
+        self.assertNotIn("test-key-123", captured["url"])
+        self.assertIn("hadith.php", captured["url"])
+        # Primary name wins / also works.
+        with mock.patch.dict(
+                os.environ, {"SUNNAHSOURCE_API_KEY": "primary-key"}):
+            self.assertEqual(bot.sunnahsource_api_key(), "primary-key")
+        with mock.patch.dict(
+                os.environ,
+                {"SUNNAHSOURCE_BASE_URL": "https://example.test/api"}):
+            self.assertEqual(bot.sunnahsource_base_url(),
+                             "https://example.test/api/")
+
+    def test_sunnahsource_failure_falls_back(self):
+        # 401/timeout/malformed all -> None, islamic.app path intact.
+        import urllib.error
+        for side_effect in (
+                urllib.error.HTTPError("u", 401, "no", {}, None),
+                TimeoutError("slow")):
+            with mock.patch.dict(os.environ,
+                                 {"SUNNAH_API_KEY": "test-key"}):
+                with mock.patch.object(bot.urllib.request, "urlopen",
+                                       side_effect=side_effect):
+                    self.assertIsNone(asyncio.run(
+                        bot.fetch_sunnahsource_hadith("bukhari", "1")))
+        with mock.patch.dict(os.environ, {"SUNNAH_API_KEY": "k"}):
+            with mock.patch.object(
+                    bot, "_fetch_sunnahsource_sync",
+                    return_value={"success": False}):
+                self.assertIsNone(asyncio.run(
+                    bot.fetch_sunnahsource_hadith("bukhari", "1")))
+                self.assertEqual(asyncio.run(
+                    bot.fetch_sunnahsource_search("patience")), [])
 
 
 class DuaParseTest(unittest.TestCase):

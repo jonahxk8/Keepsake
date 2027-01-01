@@ -1,11 +1,12 @@
 """Islamic content from islamic.app (free, no key) + optional
-Sunnah.com — pure parsing/formatting, no Discord, no network.
+SunnahSource — pure parsing/formatting, no Discord, no network.
 
 Sources, labelled on everything shown:
 - Hadith: islamic.app mirror of sunnah.com (~50k, 17 collections,
-  FTS search, grading chains). With SUNNAH_API_KEY set (operator
-  env only, never mentioned in Discord), single-hadith lookup
-  tries api.sunnah.com first; everything works with no key.
+  FTS search, grading chains). With a SunnahSource key set
+  (SUNNAHSOURCE_API_KEY, or SUNNAH_API_KEY as alias; operator
+  env only, never mentioned in Discord), hadith lookup tries
+  sunnahsource.org first; everything works with no key.
 - Duas/adhkar: Hisn al-Muslim, 268 duas in 132 categories.
 - Quran topics: 338 themes with their ayahs.
 
@@ -21,7 +22,9 @@ import re
 import logic
 
 ISLAMIC_API_BASE = "https://api.islamic.app/v1"
-SUNNAH_API_BASE = "https://api.sunnah.com/v1"
+SUNNAHSOURCE_API_BASE = "https://sunnahsource.org/islamicapis/api/v1/"
+# Back-compat name; the key Jiah holds is SunnahSource, not sunnah.com.
+SUNNAH_API_BASE = SUNNAHSOURCE_API_BASE
 
 # slug -> plain display name (islamic.app /hadith/collections).
 HADITH_COLLECTIONS = {
@@ -133,40 +136,112 @@ def parse_hadith_search(payload) -> list:
     return out
 
 
-def parse_sunnah_hadith(payload, collection: str, number) -> dict | None:
-    """api.sunnah.com single hadith (optional key path) into the
-    same shape as parse_hadith."""
+def _sunnahsource_entries(payload) -> list:
+    """Unwrap SunnahSource envelopes: {success, data}, {items},
+    {results}, {hadith}, {sample_hadith}, bare list/dict."""
+    if isinstance(payload, list):
+        return [e for e in payload if isinstance(e, dict)]
     if not isinstance(payload, dict):
+        return []
+    if payload.get("success") is False:
+        return []
+    for key in ("data", "items", "results", "hadiths", "hadith",
+                "sample_hadith"):
+        value = payload.get(key)
+        if isinstance(value, list):
+            entries = [e for e in value if isinstance(e, dict)]
+            # sunnah.com-style lang entries are not SunnahSource items
+            return [e for e in entries if "lang" not in e] or entries
+        if isinstance(value, dict):
+            nested = _sunnahsource_entries(value)
+            if nested:
+                return nested
+            if value.get("translations") or value.get("arabic"):
+                return [value]
+    if payload.get("translations") or payload.get("arabic"):
+        return [payload]
+    return []
+
+
+def parse_sunnahsource_hadith(payload, collection: str = "",
+                              number=None) -> dict | None:
+    """One SunnahSource hadith (documented sample shape:
+    collection/book/hadith_number/arabic/narrator/
+    translations{en,...}, grading when present) into the same
+    shape as parse_hadith. Tolerant of envelope variants."""
+    entries = _sunnahsource_entries(payload)
+    if not entries:
         return None
-    entries = payload.get("hadith") or []
-    en = next((e for e in entries
-               if isinstance(e, dict) and e.get("lang") == "en"), None)
-    ar = next((e for e in entries
-               if isinstance(e, dict) and e.get("lang") == "ar"), None)
-    if en is None:
+    entry = None
+    for candidate in entries:
+        cand_number = str(candidate.get("hadith_number")
+                          or candidate.get("number")
+                          or candidate.get("hadithNumber") or "")
+        cand_slug = collection_slug(candidate.get("collection")
+                                    or candidate.get("book_name")
+                                    or candidate.get("book") or "")
+        if number is not None and cand_number != str(number):
+            continue
+        if collection and cand_slug and cand_slug != collection:
+            continue
+        entry = candidate
+        break
+    if entry is None:
         return None
-    text = logic.clean_translation(en.get("body") or "")
+    translations = entry.get("translations") or {}
+    text = logic.clean_translation(
+        (translations.get("en") if isinstance(translations, dict)
+         else "") or entry.get("translation_en")
+        or entry.get("english") or entry.get("text_en")
+        or entry.get("translation") or "")
     if not text:
         return None
+    narrator = logic.clean_translation(entry.get("narrator") or "")
+    if narrator and narrator.lower() not in text.lower():
+        text = f"Narrated by {narrator}: {text}"
     grades = []
-    for grade in en.get("grades") or []:
-        if isinstance(grade, dict) and grade.get("grade"):
-            by = grade.get("graded_by")
-            grades.append(f"{grade['grade']}" + (f" ({by})" if by else ""))
+    grade = entry.get("grading") or entry.get("grade") \
+        or entry.get("authenticity")
+    if isinstance(grade, dict):
+        grade = grade.get("grade") or grade.get("en") or ""
+    if grade:
+        grades.append(str(grade).replace("`", "'"))
+    slug = collection_slug(entry.get("collection")
+                           or entry.get("book_name") or "") \
+        or collection or ""
+    name = HADITH_COLLECTIONS.get(slug) or logic.clean_translation(
+        entry.get("collection") or entry.get("book_name") or slug)
     return {
-        "collection": collection,
-        "collection_name": HADITH_COLLECTIONS.get(
-            collection, collection).replace("`", "'"),
-        "book": str(payload.get("bookNumber") or ""),
-        "number": str(payload.get("hadithNumber") or number),
+        "collection": slug,
+        "collection_name": name.replace("`", "'"),
+        "book": str(entry.get("book") if isinstance(
+            entry.get("book"), (int, str)) else ""),
+        "number": str(entry.get("hadith_number")
+                      or entry.get("number")
+                      or entry.get("hadithNumber") or number or ""),
         "chapter": logic.clean_translation(
-            (en.get("chapterTitle") or "") if isinstance(
-                en.get("chapterTitle"), str) else ""),
+            entry.get("chapter") or entry.get("chapter_title") or ""),
         "text": text,
-        "arabic": logic.clean_translation((ar or {}).get("body") or ""),
+        "arabic": logic.clean_translation(entry.get("arabic") or ""),
+        "transliteration": logic.clean_translation(
+            entry.get("transliteration") or ""),
         "grades": grades,
-        "source": "sunnah.com",
+        "source": "sunnahsource.org",
     }
+
+
+def parse_sunnahsource_list(payload) -> list:
+    out = []
+    for entry in _sunnahsource_entries(payload):
+        parsed = parse_sunnahsource_hadith(entry)
+        if parsed:
+            out.append(parsed)
+    return out
+
+
+# Old name kept for callers/tests; now parses SunnahSource shape.
+def parse_sunnah_hadith(payload, collection: str, number) -> dict | None:
+    return parse_sunnahsource_hadith(payload, collection, number)
 
 
 def format_hadith(hadith: dict, limit: int = 3500) -> tuple[str, str]:
